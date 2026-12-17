@@ -370,3 +370,13 @@ select.offld{ appearance:auto; }
 .refbox.ok .refest{ color:var(--verde); }
 .refbox.warn .refest{ color:var(--naranja); }
 .refbox.pend .refest{ color:var(--gris); }
+
+/* ===== Elegir bienes para desasignar (ficha del responsable) ===== */
+.desasigaviso{ display:flex; gap:9px; align-items:flex-start; margin:0 0 12px; padding:10px 12px; border-radius:11px;
+  font-size:13px; line-height:1.45; background:var(--naranjabg); border:1px solid var(--naranjab); color:inherit; }
+.desasigaviso svg{ flex:none; color:var(--naranja); margin-top:2px; }
+.ofbar-go.desasig{ background:var(--naranja); }
+.ofbar .moretog{ margin-left:auto; }
+/* La barra de selección queda por encima de la barra inferior fija (Responsables / Nueva toma…),
+   que si no la tapa mientras se recorre la lista. */
+.ofbar{ bottom:calc(96px + env(safe-area-inset-bottom)); }

@@ -376,6 +376,9 @@ let oficioModo = false;
 let oficioSel = new Set();
 /* Para qué se están seleccionando bienes en la búsqueda: "oficio" (egreso) o "baja" (baja autorizada). */
 let selProposito = "oficio";
+/* Elegir en la ficha de un responsable cuáles de sus bienes se desasignan (id de la tarjeta, o null). */
+let desasigModo = null;
+let desasigSel = new Set();
 function filtrosActivos(){ return !!(searchFiltros.ubic || searchFiltros.estado || searchFiltros.categoria || searchFiltros.as400 || searchFiltros.pend || searchFiltros.oficial); }
 function resetFiltrosBusqueda(){ searchFiltros={ubic:"",estado:"",categoria:"",as400:"",pend:"",oficial:""}; mostrarFiltros=false; }
 function toggleFiltrosBusqueda(){ mostrarFiltros=!mostrarFiltros; render(); }
@@ -441,7 +444,7 @@ function refOficialHtml(b, compacto){
   return '<div class="refbox '+(m===true?'ok':m===false?'warn':'pend')+'">'
     +'<div class="refrow"><span class="reflbl">Responsable oficial · AS-400</span><b>'+esc(b.as400Responsable||"—")+'</b>'+tarjOf+'</div>'
     +'<div class="refrow"><span class="reflbl">Lo tiene físicamente · auditoría</span>'
-      +(b.tarjetaId?'<b>'+esc(b.responsable||"")+'</b> · Tarj. '+esc(b.tarjetaNumero||""):'<i>sin asignar</i>')+'</div>'
+      +(b.tarjetaId?'<b>'+esc(b.responsable||"")+'</b>'+(b.tarjetaNumero?' · Tarj. '+esc(b.tarjetaNumero):' · tarjeta provisional'):'<i>sin asignar</i>')+'</div>'
     +'<div class="refest">'+estado+'</div>'
   +'</div>';
 }
@@ -600,6 +603,7 @@ function renderPendientes(v){
 }
 function openPerson(id){
   if(mode.view==="home") _scrollInicio = window.scrollY || 0;
+  desasigModo=null; desasigSel.clear();
   mode={view:"person",tarjetaId:id,filter:"todos",q:""}; resetFiltrosBusqueda(); document.getElementById("search").value=""; render(); window.scrollTo(0,0); }
 /* ================= CONTROL "ACTUALIZADO EN AS-400" (por tarjeta) =================
    Marca que la tarjeta completa del responsable ya se cargó al sistema AS-400.
@@ -665,6 +669,8 @@ function marcarAS400(tarjetaId, valor){
 function renderPerson(v){
   const t = TARJETAS[mode.tarjetaId];
   if(!t){ goHome(); return; }
+  if(desasigModo && desasigModo!==t.id){ desasigModo=null; desasigSel.clear(); }
+  const eligiendo = desasigModo===t.id && puedeEditar();
   const list = bienesDe(t.id);
   const d = doneCount(list), n=list.length;
   let show=list;
@@ -690,17 +696,25 @@ function renderPerson(v){
     +'<div class="fp '+(mode.filter==="list"?"on":"")+'" onclick="setFilter(\'list\')">Hechos ('+d+')</div></div>';
   if(n===0){
     h+='<button class="act o" style="margin-bottom:12px" onclick="borrarTarjetaDefinitiva(\''+t.id+'\')">'+icon('trash',15,'margin-right:6px')+'Borrar este responsable (tarjeta vacía)</button>';
-  } else if(puedeEditar() && (n-d)>0){
+  } else if(puedeEditar() && (n-d)>0 && !eligiendo){
     h+='<button class="act p" style="margin-bottom:12px" onclick="abrirModoRapido(\''+t.id+'\')">'+icon('zap',16,'margin-right:7px')+'Modo rápido — verificar '+(n-d)+' pendiente'+((n-d)===1?'':'s')+'</button>';
   }
-  if(puedeEditar() && n>0){
-    h+='<button class="act o" style="margin-bottom:12px;color:var(--naranja)" onclick="desasignarTodosDeTarjeta(\''+t.id+'\')">'+icon('refreshCw',15,'margin-right:6px')+'Desasignar los '+n+' bien'+(n===1?'':'es')+' (liberar para nueva provisión)</button>';
+  if(eligiendo){
+    h+='<div class="desasigaviso">'+icon('logOut',15)+'<div><b>Marque los bienes que ya no tiene '+esc(t.responsable||"esta persona")+'</b> (cambio de ubicación o de responsable) y toque <b>Desasignar</b> abajo. Pasan a <b>Bienes pendientes de asignar</b> para asignarlos con Nueva toma.</div></div>';
+  } else if(puedeEditar() && n>0){
+    h+='<button class="act o" style="margin-bottom:12px;color:var(--naranja)" onclick="desasignarOpciones(\''+t.id+'\')">'+icon('refreshCw',15,'margin-right:6px')+'Desasignar bienes (elegir cuáles o todos)</button>';
   }
   if(show.length===0){ h+=emptyState('No hay bienes en este filtro'); v.innerHTML=h; loadThumbs(); return; }
-  if(mode.filter!=="list" && (n-d)>1){
+  if(mode.filter!=="list" && (n-d)>1 && !eligiendo){
     h+='<button class="act o" style="margin-bottom:12px" onclick="marcarPendientesNo(\''+t.id+'\')">'+icon('x',15,'margin-right:6px')+'Ninguno de los pendientes está aquí (marcar todos NO)</button>';
   }
-  h += show.map(function(b){ return itemCard(b); }).join("");
+  const selDesasig = eligiendo ? { sel:desasigSel, fn:"desasigToggle", txt:"Desasignar este bien" } : null;
+  h += show.map(function(b){ return itemCard(b, false, "", selDesasig); }).join("");
+  if(eligiendo){
+    h += '<div class="ofbar"><span class="ofbar-n" id="desasigcount">'+desasigSel.size+' seleccionado(s)</span>'
+      + '<span class="moretog" onclick="desasigCancelar()">Cancelar</span>'
+      + '<button class="ofbar-go desasig" onclick="desasigAplicar()">'+icon('logOut',15,'margin-right:6px')+'Desasignar</button></div>';
+  }
   v.innerHTML=h; loadThumbs();
 }
 function marcarPendientesNo(tarjetaId){
@@ -728,11 +742,59 @@ function borrarTarjetaDefinitiva(id){
     .then(function(){ toast("Responsable eliminado ✓"); goHome(); })
     .catch(function(){ toast("Error al eliminar"); });
 }
-/* Desasigna de golpe TODOS los bienes de una tarjeta: pasan a "pendientes de asignar"
-   (tarjetaId:null) conservando de dónde salieron (tarjetaAnteriorNumero/responsableAnterior)
-   y dejando un movimiento por bien. Pensado para preparar una nueva provisión: las tarjetas
-   provisionales dejan de servir cuando la gente se mueve, así se liberan rápido los bienes
-   sin borrar ningún dato. No elimina nada de la colección de bienes; solo los libera. */
+/* ================= DESASIGNAR BIENES DE UNA TARJETA =================
+   Los bienes desasignados pasan a "pendientes de asignar" (tarjetaId:null) conservando de
+   dónde salieron (tarjetaAnteriorNumero/responsableAnterior) y dejando un movimiento por bien.
+   Sirve para liberar TODOS (preparar una nueva provisión: las tarjetas provisionales dejan de
+   servir cuando la gente se mueve) o solo los que se elijan (cambios de ubicación o de
+   responsable). No elimina nada de la colección de bienes; solo los libera. */
+function desasignarOpciones(id){
+  if(!requiereEdicion()) return;
+  const t = TARJETAS[id]; if(!t) return;
+  const n = bienesDe(id).length;
+  if(!n){ toast("Esta tarjeta no tiene bienes asignados"); return; }
+  document.getElementById("sheet").innerHTML =
+    '<div class="grip"></div><h3>'+icon('refreshCw',18,'margin-right:6px;vertical-align:-3px')+'Desasignar bienes</h3>'
+    +'<div class="hint" style="margin-top:-8px">De '+esc(t.responsable||"esta persona")+' · '+n+' bien'+(n===1?'':'es')+'. Pasan a <b>Bienes pendientes de asignar</b> y queda el registro de dónde salió cada uno. No se borra ningún dato.</div>'
+    +'<div class="mitem" onclick="desasigIniciar(\''+id+'\')"><span class="ic">'+icon('check',20)+'</span><div><b>Elegir cuáles</b><small>Marque en la lista los que cambiaron de ubicación o de responsable</small></div></div>'
+    +'<div class="mitem" onclick="closeMenu(); desasignarTodosDeTarjeta(\''+id+'\')"><span class="ic">'+icon('logOut',20)+'</span><div><b>Todos los '+n+' bien'+(n===1?'':'es')+'</b><small>Liberar la tarjeta completa para una nueva provisión</small></div></div>'
+    +'<button class="act o" onclick="closeMenu()">Cancelar</button>';
+  showSheet();
+}
+function desasigIniciar(id){
+  closeMenu();
+  if(!requiereEdicion()) return;
+  desasigModo = id; desasigSel.clear();
+  mode.filter = "todos";
+  render(); window.scrollTo(0,0);
+}
+function desasigToggle(id, checked){
+  if(checked) desasigSel.add(id); else desasigSel.delete(id);
+  const card = document.getElementById("it_"+id);
+  if(card) card.classList.toggle("ofsel", checked);
+  const c = document.getElementById("desasigcount");
+  if(c) c.textContent = desasigSel.size+" seleccionado(s)";
+}
+function desasigCancelar(){ desasigModo=null; desasigSel.clear(); render(); }
+function desasigAplicar(){
+  if(!requiereEdicion()) return;
+  const t = TARJETAS[desasigModo]; if(!t){ desasigCancelar(); return; }
+  // Solo los que siguen en esta tarjeta (otra persona pudo moverlos mientras tanto).
+  const items = Array.from(desasigSel).map(function(id){ return BIENES[id]; })
+    .filter(function(b){ return b && b.tarjetaId===t.id; });
+  if(!items.length){ toast("Marque al menos un bien para desasignar"); return; }
+  const quien = t.responsable || "esta persona";
+  const lista = items.slice(0,8).map(function(b){ return "• "+b.codigo+" "+(b.descripcion||"").slice(0,40); }).join("\n")
+    + (items.length>8 ? "\n… y "+(items.length-8)+" más" : "");
+  if(!confirm('¿Desasignar '+items.length+' bien'+(items.length===1?'':'es')+' de '+quien+'?\n\n'+lista+'\n\n'
+    +'Pasarán a "Bienes pendientes de asignar". Al asignarlos con Nueva toma quedan verificados con la nueva persona. NO se borra ningún dato.')) return;
+  desasignarBienes(t, items, "").then(function(ok){
+    if(!ok) return;
+    desasigModo=null; desasigSel.clear();
+    toast(items.length+' bien'+(items.length===1?'':'es')+' desasignado'+(items.length===1?'':'s')+' ✓ — en pendientes de asignar');
+    render();
+  });
+}
 function desasignarTodosDeTarjeta(id){
   if(!requiereEdicion()) return;
   const t = TARJETAS[id]; if(!t) return;
@@ -741,12 +803,29 @@ function desasignarTodosDeTarjeta(id){
   const quien = t.responsable || "esta persona";
   if(!confirm('¿Desasignar los '+items.length+' bien'+(items.length===1?'':'es')+' de '+quien+'?\n\n'
     +'Pasarán a "Bienes pendientes de asignar" para una nueva provisión. Queda registro de dónde salió cada uno. NO se borra ningún dato.')) return;
+  desasignarBienes(t, items, "Liberado en lote para nueva provisión").then(function(ok){
+    if(!ok) return;
+    toast(items.length+' bien'+(items.length===1?'':'es')+' liberado'+(items.length===1?'':'s')+' ✓ — en pendientes de asignar');
+    // Tarjeta ya vacía: si es provisional, ofrecer borrarla para dejar limpia la lista.
+    const esProvisional = t.provisional || !t.numero;
+    if(esProvisional && confirm('Los bienes quedaron libres. ¿Borrar también la tarjeta provisional vacía de '+quien+'?')){
+      db.collection("tarjetas").doc(id).delete()
+        .then(function(){ toast("Tarjeta provisional eliminada ✓"); goHome(); })
+        .catch(function(){ render(); });
+    } else {
+      render();
+    }
+  });
+}
+/* Escribe la desasignación. obsLote: observación fija del movimiento; vacía = según cada bien.
+   Devuelve una promesa con true si se guardó. */
+function desasignarBienes(t, items, obsLote){
   const tarjetaAnteriorNumero = t.numero||"", responsableAnterior = t.responsable||"";
   // Lotes de 200 bienes (cada bien son 2 operaciones: actualizar + movimiento) para no pasar el límite de 500.
   const lotes = [];
   for(let i=0;i<items.length;i+=200) lotes.push(items.slice(i,i+200));
   const sello = firebase.firestore.FieldValue.serverTimestamp();
-  Promise.all(lotes.map(function(grupo){
+  return Promise.all(lotes.map(function(grupo){
     const batch = db.batch();
     grupo.forEach(function(b){
       batch.update(db.collection("bienes").doc(b.id), {
@@ -762,23 +841,13 @@ function desasignarTodosDeTarjeta(id){
         responsableAnterior: b.responsable||responsableAnterior,
         tarjetaNuevaNumero: "", responsableNuevo: "",
         estado: b.estado||"", ubicacion: b.ubicacion||"",
-        observaciones: "Liberado en lote para nueva provisión",
+        observaciones: obsLote || motivoDesasignar(b, "Ya no lo tenía físicamente"),
         fecha: sello, fechaTxt: today(), capturadoPor: META.by||""
       });
     });
     return batch.commit();
-  })).then(function(){
-    toast(items.length+' bien'+(items.length===1?'':'es')+' liberado'+(items.length===1?'':'s')+' ✓ — en pendientes de asignar');
-    // Tarjeta ya vacía: si es provisional, ofrecer borrarla para dejar limpia la lista.
-    const esProvisional = t.provisional || !t.numero;
-    if(esProvisional && confirm('Los bienes quedaron libres. ¿Borrar también la tarjeta provisional vacía de '+quien+'?')){
-      db.collection("tarjetas").doc(id).delete()
-        .then(function(){ toast("Tarjeta provisional eliminada ✓"); goHome(); })
-        .catch(function(){ render(); });
-    } else {
-      render();
-    }
-  }).catch(function(){ toast("No se pudo completar (revise conexión)"); });
+  })).then(function(){ return true; })
+    .catch(function(){ toast("No se pudo completar (revise conexión)"); return false; });
 }
 function setFilter(f){ mode.filter=f; render(); }
 
@@ -984,10 +1053,12 @@ function itemCard(b, showOwner, extraChip, selUI){
         +['BUENO','REGULAR','MALO','PARA BAJA'].map(function(e){ const cl=e==="PARA BAJA"?"baja":e.toLowerCase();
           return '<button class="btn est e-'+cl+' '+(b.estado===e?"sel":"")+'" onclick="markEstado(\''+id+'\',\''+e+'\')">'+(e==="PARA BAJA"?"Baja":e.charAt(0)+e.slice(1).toLowerCase())+'</button>'; }).join("")
       +'</div>';
+  // selUI: true = selección para oficio/baja; o {sel, fn, txt} para otra selección (p. ej. desasignar).
+  const selSet = (selUI && selUI.sel) || oficioSel;
   const selBox = selUI
-    ? '<label class="ofcheck"><input type="checkbox" '+(oficioSel.has(id)?'checked':'')+' onclick="oficioToggle(\''+id+'\',this.checked)"><span>'+(selProposito==="baja"?"Dar de baja":"Incluir en el oficio")+'</span></label>'
+    ? '<label class="ofcheck"><input type="checkbox" '+(selSet.has(id)?'checked':'')+' onclick="'+(selUI.fn||'oficioToggle')+'(\''+id+'\',this.checked)"><span>'+(selUI.txt||(selProposito==="baja"?"Dar de baja":"Incluir en el oficio"))+'</span></label>'
     : '';
-  return '<div class="item '+cls+(selUI && oficioSel.has(id)?' ofsel':'')+'" id="it_'+id+'">'
+  return '<div class="item '+cls+(selUI && selSet.has(id)?' ofsel':'')+'" id="it_'+id+'">'
     +selBox
     +'<div class="itop"><span class="inv">'+esc(b.codigo)+(b.codigoSiges?' <small style="font-weight:600;color:var(--gris2)">· SICOIN '+esc(b.codigoSiges)+'</small>':'')+'</span><span class="val">'+money(b.valor)+'</span></div>'
     +'<div class="ochips">'+bajaChip+chipCategoria(b)+chipTipo(b.tipo)+nuevo+pendChip+dup+(extraChip||"")+'</div>'
@@ -1008,7 +1079,7 @@ function itemCard(b, showOwner, extraChip, selUI){
       +'<span class="moretog" onclick="verHistorial(\''+id+'\')">'+icon('clock',13)+' Historial</span>'
       +(esBajaB?'':'<span class="moretog" onclick="etiquetaBien(\''+id+'\')">'+icon('tag',13)+' Etiqueta QR</span>')
       +(esBajaB && puedeEd?'<span class="moretog" style="color:var(--naranja)" onclick="bajaRevertir(\''+id+'\')">'+icon('refreshCw',13)+' Revertir baja</span>':'')
-      +(!soloLectura && b.existe==="NO" && b.tarjetaId?'<span class="moretog" style="color:var(--naranja)" onclick="descargarBien(\''+id+'\')">'+icon('logOut',13)+' Quitar de la tarjeta</span>':'')
+      +(!soloLectura && b.tarjetaId?'<span class="moretog" style="color:var(--naranja)" onclick="descargarBien(\''+id+'\')">'+icon('logOut',13)+' Quitar de la tarjeta</span>':'')
       +(!soloLectura && b.esNuevo?'<span class="moretog" style="color:var(--rojo)" onclick="borrarBien(\''+id+'\')">'+icon('trash',13)+' Borrar</span>':'')
     +'</div>'
     +'<div class="extra'+(_extraAbiertos.has(id)?" open":"")+'" id="ex_'+id+'">'
@@ -1068,7 +1139,7 @@ function actualizarContadoresPersona(){
 }
 function repintarBienEnLista(id){
   // Solo la vista de un responsable, sin búsqueda ni filtros de texto: es el camino de verificar.
-  if(mode.view!=="person" || mode.q || filtrosActivos() || mostrarFiltros) return false;
+  if(mode.view!=="person" || mode.q || filtrosActivos() || mostrarFiltros || desasigModo) return false;
   const el = document.getElementById("it_"+id);
   const b = BIENES[id];
   if(!el || !b) return false;
@@ -1226,12 +1297,16 @@ const TIPO_MOV_TXT = {
   // registrados antes deben seguir leyéndose en el historial de cada bien.
   FUSION_TARJETAS: "Fusión de tarjetas duplicadas",
   HALLAZGO_ASIGNADO: "Asignado (era un hallazgo)",
-  DESCARGADO: "Retirado de la tarjeta (ya no lo tenía)"
+  DESCARGADO: "Retirado de la tarjeta",
+  DESASIGNADO: "Desasignado (pasó a pendientes de asignar)"
 };
 function descargarBien(id){
   if(!requiereEdicion()) return;
   const b = BIENES[id]; if(!b || !b.tarjetaId) return;
-  if(!confirm('¿Quitar "'+b.codigo+'" de la tarjeta de '+(b.responsable||"esta persona")+'? Pasará a Bienes pendientes de asignar, y queda el registro de dónde salió.')) return;
+  if(!confirm('¿Quitar "'+b.codigo+'" de la tarjeta de '+(b.responsable||"esta persona")+'?\n\n'
+    +'Pasará a Bienes pendientes de asignar y queda el registro de dónde salió.'
+    +(b.existe==="SÍ"?' Al asignarlo con Nueva toma quedará verificado con la nueva persona.':'')
+    +' No se borra ningún dato.')) return;
   const tarjetaAnteriorNumero = b.tarjetaNumero||"", responsableAnterior = b.responsable||"";
   db.collection("bienes").doc(id).update({
     tarjetaId: null, tarjetaNumero: "", responsable: "", existe: "",
@@ -1243,9 +1318,16 @@ function descargarBien(id){
     codigo: b.codigo, tipoMovimiento: "DESCARGADO",
     tarjetaAnteriorNumero: tarjetaAnteriorNumero, responsableAnterior: responsableAnterior,
     tarjetaNuevaNumero: "", responsableNuevo: "",
-    estado: b.estado||"", ubicacion: b.ubicacion||"", observaciones: "Ya no lo tenía físicamente",
+    estado: b.estado||"", ubicacion: b.ubicacion||"", observaciones: motivoDesasignar(b, "Ya no lo tenía físicamente"),
     fecha: firebase.firestore.FieldValue.serverTimestamp(), fechaTxt: today(), capturadoPor: META.by||""
   }).catch(function(){});
+}
+/* Texto del movimiento al soltar un bien: si estaba verificado como SÍ se anota, para que el
+   historial diga que sí existía y solo cambió de lugar o de responsable. */
+function motivoDesasignar(b, siNo){
+  if(b.existe==="SÍ") return "Desasignado por cambio de ubicación o de responsable (estaba verificado SÍ"+(b.fechaVerificacion?" el "+b.fechaVerificacion:"")+")";
+  if(b.existe==="NO") return siNo;
+  return "Desasignado por cambio de ubicación o de responsable";
 }
 function verHistorial(id){
   const b = BIENES[id] || BAJAS[id];
