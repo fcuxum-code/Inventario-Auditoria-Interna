@@ -253,6 +253,7 @@ function falloConexion(e){
 let _pedidoRender = false;
 let _renderPendiente = false;
 function escribiendo(){
+  if(firmaDibujando && document.getElementById("firmaPad")) return true;   // firmar cuenta igual: no se redibuja a medio trazo
   const a = document.activeElement;
   if(!a) return false;
   const t = (a.tagName || "").toLowerCase();
@@ -586,8 +587,11 @@ function render(){
   if(document.getElementById("mrap") || document.getElementById("asignar")) return;
   const v=document.getElementById("view");
   const fbtn = document.getElementById("filterbtn"); if(fbtn) fbtn.classList.toggle("on", filtrosActivos()||mostrarFiltros);
-  mostrarBuscador(mode.view!=="ses"); // en "Nueva toma" el buscador no aplica y solo estorba
-  if(mode.q || filtrosActivos() || mostrarFiltros || oficioModo || eligeModo==="BUSCA") return renderSearch(v);
+  const buscando = mode.q || filtrosActivos() || mostrarFiltros || (oficioModo && !enPersonal()) || eligeModo==="BUSCA";
+  mostrarBuscador(mode.view!=="ses" && (buscando || !enPersonal())); // en "Nueva toma" y Personal el buscador de bienes no aplica
+  if(buscando) return renderSearch(v);
+  if(mode.view==="personal") return renderPersonal(v);   // js/personal-module.js
+  if(mode.view==="empleado") return renderEmpleado(v);
   if(mode.view==="person") return renderPerson(v);
   if(mode.view==="hall") return renderHall(v);
   if(mode.view==="ses") return renderSession(v);
@@ -645,7 +649,8 @@ function renderPendientes(v){
 function openPerson(id){
   if(mode.view==="home") _scrollInicio = window.scrollY || 0;
   eligeModo=null; eligeSel.clear();
-  mode={view:"person",tarjetaId:id,filter:"todos",q:""}; resetFiltrosBusqueda(); document.getElementById("search").value=""; render(); window.scrollTo(0,0); }
+  const volver = mode.view==="empleado" ? mode.perId : null;   // desde Personal, «atrás» regresa a ese empleado
+  mode={view:"person",tarjetaId:id,filter:"todos",q:"",volver:volver}; resetFiltrosBusqueda(); document.getElementById("search").value=""; render(); window.scrollTo(0,0); }
 /* ================= CONTROL "ACTUALIZADO EN AS-400" (por tarjeta) =================
    Marca que la tarjeta completa del responsable ya se cargó al sistema AS-400.
    Se guarda con fecha y con quién la marcó, para que quede constancia de auditoría. */
@@ -707,6 +712,7 @@ function marcarAS400(tarjetaId, valor){
     .then(function(){ toast(valor?"Marcada como actualizada en AS-400 ✓":"Marca de AS-400 quitada"); })
     .catch(function(){ toast("No se pudo guardar (revise conexión)"); });
 }
+function salirDePersona(){ if(mode.volver) editarPersonal(mode.volver); else goHome(); }
 function renderPerson(v){
   const t = TARJETAS[mode.tarjetaId];
   if(!t){ goHome(); return; }
@@ -718,7 +724,7 @@ function renderPerson(v){
   if(mode.filter==="pend") show=list.filter(function(b){return !b.existe;});
   if(mode.filter==="list") show=list.filter(function(b){return b.existe;});
   show = show.slice().sort(function(a,b){return (a.codigo||"").localeCompare(b.codigo||"");});
-  let h='<button class="backbtn" onclick="goHome()">‹ Inicio</button>';
+  let h='<button class="backbtn" onclick="salirDePersona()">‹ '+(mode.volver?'Empleado':'Inicio')+'</button>';
   const esProvisional = t.provisional || !t.numero;
   h+='<div style="margin:6px 2px 2px"><div style="font-size:18px;font-weight:800;color:var(--ink)">'+esc(t.responsable||"(sin nombre)")+'</div>'
     +'<div style="font-size:12.5px;color:var(--gris2);margin-top:2px">Tarjeta '+esc(t.numero||"(pendiente)")+' · '+esc(t.puesto||"")+' '+chipTipo(t.tipo)+(esProvisional?' <span class="chip c-dup">PROVISIONAL</span>':'')+'</div>'
@@ -2278,7 +2284,7 @@ function initFirmaPad(){
   }
   function start(e){ e.preventDefault(); firmaDibujando=true; const p=pos(e); firmaCtx.beginPath(); firmaCtx.moveTo(p.x,p.y); }
   function move(e){ if(!firmaDibujando) return; e.preventDefault(); const p=pos(e); firmaCtx.lineTo(p.x,p.y); firmaCtx.stroke(); firmaTieneTrazo=true; actualizarFirmaEstado(); }
-  function end(){ if(!firmaDibujando) return; firmaDibujando=false; guardarFirmaCanvas(); }
+  function end(){ if(!firmaDibujando) return; firmaDibujando=false; guardarFirmaCanvas(); if(_renderPendiente) renderPronto(); }
   cv.onpointerdown=start; cv.onpointermove=move; cv.onpointerup=end; cv.onpointerleave=end; cv.onpointercancel=end;
 }
 function actualizarFirmaEstado(){

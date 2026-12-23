@@ -94,7 +94,7 @@
     }
     var ops = todo ? R.falta.concat(R.distinto) : R.falta, lote = loteLargo(); R = null; prog("Restaurando "+ops.length+" registros…");
     ops.forEach(function(o){ lote.set(db.collection(o[0]).doc(o[1]), dePlano(o[2])); });
-    return lote.commit().then(function(){ closeMenu(); toast(ops.length+" registros restaurados ✓"); if(typeof cargarPersonalOtraVez==="function") cargarPersonalOtraVez(); render(); })
+    return lote.commit().then(function(){ closeMenu(); toast(ops.length+" registros restaurados ✓"); render(); })
       .catch(function(e){ closeMenu(); toast("La restauración no terminó: "+(e.message||e)); });
   };
 

@@ -9,15 +9,14 @@
 (function(){
   "use strict";
   function $(id){ return document.getElementById(id); }
-  function hay(sel){ return !!document.querySelector(sel); }
   function visible(id){ var e = $(id); return !!(e && e.classList.contains("show")); }
-  function buscando(){ return !!(mode.q || filtrosActivos() || mostrarFiltros || oficioModo); }
+  function buscando(){ return !!(mode.q || filtrosActivos() || mostrarFiltros || (oficioModo && !enPersonal())); }
 
   /* De abajo hacia arriba. 'abierto' mira la pantalla; 'cerrar' es lo mismo que haría su botón. */
   var NIVELES = [
-    { id:"vista",      abierto:function(){ return mode.view!=="home" || hay("#view #perList, #view .per-form"); }, cerrar:function(){ mode.view==="ses" ? cancelSession() : goHome(); } },
+    { id:"vista",      abierto:function(){ return mode.view!=="home"; }, cerrar:function(){ mode.view==="ses" ? cancelSession() : mode.view==="person" ? salirDePersona() : goHome(); } },
     { id:"elegir",     abierto:function(){ return !!eligeModo && eligeModo!=="BUSCA" && !buscando(); }, cerrar:function(){ eligeCancelar(); } },
-    { id:"perficha",   abierto:function(){ return hay("#view .per-form"); },          cerrar:function(){ openPersonal(); } },
+    { id:"perficha",   abierto:function(){ return mode.view==="empleado"; },          cerrar:function(){ openPersonal(); } },
     { id:"busqueda",   abierto:buscando, cerrar:function(){
         $("search").value = ""; mode.q = ""; resetFiltrosBusqueda(); window.__oficioReset(); render(); } },
     { id:"elegirbusca", abierto:function(){ return eligeModo==="BUSCA"; },             cerrar:function(){ eligeCancelar(); } },
@@ -64,6 +63,8 @@
 
   function iniciar(){
     try{ history.replaceState({inv:0}, ""); }catch(e){}
+    // La posición de cada lista la recuerda la app; si no, el navegador la recoloca después y la pierde.
+    try{ history.scrollRestoration = "manual"; }catch(e){}
     // Todo lo que abre o cierra algo pasa por un toque o cambia una de estas partes de la pantalla.
     document.addEventListener("click", pedir);
     var mo = new MutationObserver(pedir);

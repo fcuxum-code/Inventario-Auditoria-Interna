@@ -1,7 +1,7 @@
 /* ===== MODULO PERSONAL + ALARMAS INTELIGENTES (anadido; no altera logica existente) ===== */
 (function(){
   function db(){ return firebase.firestore(); }
-  var PERSONAL=[], PACTIVOS=null, lastLoad=0, perFiltro='todos';
+  var PERSONAL=[], PACTIVOS=null, perFiltro='todos', perQ='', perScroll=0;
   function esc(x){ return (x==null?'':String(x)).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
   function normNombre(s){ return String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toUpperCase(); }
   var STOP={de:1,la:1,los:1,las:1,y:1,del:1,e:1};
@@ -39,7 +39,7 @@
     return Math.floor((Date.now()-d.getTime())/86400000); }
   function tset(s){ var o={}; String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z\s]/g,' ').split(/\s+/).forEach(function(w){ if(w&&!STOP[w])o[w]=1; }); return o; }
   // ---- Foto de empleado: se guarda como dataURL JPEG comprimido en el campo "foto" ----
-  var perFotoActual='', perFotoThumb='';
+  var perFotoActual='', perFotoThumb='', perFotoTocada=false;   // tocada: se cambió o quitó en esta ficha
   function comprimirImagen(file,cb){
     var reader=new FileReader();
     reader.onload=function(e){
@@ -105,10 +105,11 @@
     comprimirImagen(f,function(dataUrl){
       input.value='';
       if(!dataUrl){ if(window.toast)toast('No se pudo procesar la imagen'); return; }
-      perFotoActual=dataUrl; hacerThumb(dataUrl,function(t){ perFotoThumb=t||dataUrl; }); pintarPreviewFoto();
+      perFotoTocada=true; perFotoActual=dataUrl; hacerThumb(dataUrl,function(t){ perFotoThumb=t||dataUrl; }); pintarPreviewFoto();
     });
   };
-  window.perFotoQuitar=function(){ perFotoActual=''; perFotoThumb=''; pintarPreviewFoto(); };
+  window.enPersonal=function(){ return mode.view==='personal'||mode.view==='empleado'; };
+  window.perFotoQuitar=function(){ perFotoTocada=true; perFotoActual=''; perFotoThumb=''; pintarPreviewFoto(); };
   // ---- Ubicación física de la persona (dónde se encuentra) ----
   // Se reusan las mismas opciones que el resto de la app (LOCS de app.js) para que
   // coincidan con la ubicación de los bienes; con respaldo por si aún no cargó app.js.
@@ -227,21 +228,30 @@
     },Promise.resolve()).then(function(){
       window.__perImport=null;
       toast('✓ Importados '+lista.length+' empleado(s)');
-      cargarPersonal(openPersonal);
+      openPersonal();
     }).catch(function(e){ console.error(e); toast('Error al importar: '+(e.message||e)); });
   };
   var _activoRecuerdo={};   // se consulta por cada responsable en cada dibujo del inicio
   function esActivo(nombre){ if(!PACTIVOS)return true; if(!(nombre in _activoRecuerdo)) _activoRecuerdo[nombre]=calcularActivo(nombre); return _activoRecuerdo[nombre]; }
   window.responsableFuera=function(nombre){ nombre=(nombre||'').trim(); if(/^EMPLEADO \d+$/.test(nombre)) return false; return !!(nombre && PACTIVOS && PACTIVOS.length && !esActivo(nombre)); };   // sin listado cargado no se puede afirmar que alguien ya no está
   window.ubicacionDePersona=function(nombre){ var n=normNombre(nombre), p=PERSONAL.find(function(x){ return normNombre(x.nombre)===n; }); return (p&&p.ubicacion)||""; };
-  window.cargarPersonalOtraVez=function(){ cargarPersonal(); };
   function calcularActivo(nombre){ var ns=tset(nombre),ka=Object.keys(ns); if(!ka.length)return true;
     return PACTIVOS.some(function(p){ var i=0,kb=Object.keys(p); ka.forEach(function(t){if(p[t])i++;}); return (i/Math.min(ka.length,kb.length))>=0.6; }); }
-  function cargarPersonal(cb){ db().collection('personal').orderBy('nombre').get().then(function(s){
+  /* El listado se escucha en vivo, igual que los bienes: sale de inmediato lo guardado en el teléfono,
+     aunque no haya señal, y se actualiza solo. Antes se pedía a la nube cada vez y había que esperarla. */
+  var _escucha=null, _esperan=[], _hayPersonal=false;
+  function cargarPersonal(cb){
+    if(cb){ if(_hayPersonal) cb(); else _esperan.push(cb); }
+    if(_escucha) return;
+    _escucha=db().collection('personal').orderBy('nombre').onSnapshot(function(s){
       PERSONAL=[]; s.forEach(function(d){ PERSONAL.push(Object.assign({__id:d.id},d.data())); });
       PACTIVOS=PERSONAL.filter(function(p){return p.activo!==false;}).map(function(p){return tset(p.nombre);});
-      _activoRecuerdo={}; lastLoad=Date.now(); if(cb)cb(); if(mode.view==='home') renderPronto();
-    }).catch(function(e){ console.error(e); if(window.toast)toast('Error al cargar personal'); }); }
+      _activoRecuerdo={}; _hayPersonal=true;
+      _esperan.splice(0).forEach(function(f){ f(); });
+      // Solo se actualiza la pantalla que lo usa, y sin sacar a nadie de donde está.
+      if(mode.view==='home'||mode.view==='personal'||mode.view==='empleado') renderPronto();
+    },function(e){ console.error(e); _escucha=null; _esperan.splice(0).forEach(function(f){ f(); }); if(mode.view==='personal'&&window.toast)toast('No se pudo cargar el personal'); }); }
+  function soltarPersonal(){ if(_escucha){ _escucha(); _escucha=null; } _hayPersonal=false; }
 
   // Expuesto para que otros módulos (p.ej. el campo "Colaborador actual") puedan
   // sugerir nombres de empleados sin depender de su propia consulta a Firestore.
@@ -257,29 +267,36 @@
   };
   // Asegura que el personal esté cargado (por si aún no se abrió esa pantalla).
   window.asegurarPersonal=function(cb){
-    if(PERSONAL.length){ if(cb) cb(); return; }
     cargarPersonal(function(){ if(cb) cb(); });
   };
 
-  window.openPersonal=function(){ var view=document.getElementById('view'); if(!view)return;
-    if(typeof mostrarBuscador==='function') mostrarBuscador(false);
+  /* Personal (la lista) y la ficha de un empleado son pantallas de la app, como las demás: render()
+     las dibuja según 'mode'. Si ya están puestas, solo se renueva lo que cambia, nunca lo que se está
+     escribiendo. Antes se escribían encima del inicio y cualquier cambio de datos las borraba. */
+  function irA(vista,id){
+    if(mode.view==='home') _scrollInicio=window.scrollY||0;
+    if(mode.view==='personal') perScroll=window.scrollY||0;
+    eligeModo=null; eligeSel.clear(); resetFiltrosBusqueda();
+    mode={view:vista,perId:id||null,tarjetaId:null,filter:'todos',q:''}; document.getElementById('search').value='';
+    document.getElementById('view').innerHTML=''; render();
+  }
+  window.openPersonal=function(){ var vuelve=mode.view==='empleado'; if(!vuelve){ perQ=''; perScroll=0; if(perFiltro==='sinfecha')perFiltro='todos'; }
+    cargarPersonal(); irA('personal'); window.scrollTo(0,vuelve?perScroll:0); };
+  window.renderPersonal=function(view){
+    if(document.getElementById('perList')){ pintarPersonal(); return; }
     view.innerHTML='<div style="padding:8px 2px 20px"><button class="backbtn" onclick="goHome()">&lsaquo; Volver</button>'
       +'<div class="per-head"><h2 id="perTitulo">Personal</h2><span class="per-count" id="perCount"></span></div>'
       +'<div class="per-search"><span class="per-searchic">&#128269;</span>'
-        +'<input id="perSearch" placeholder="Buscar por nombre, No., cargo o correo..." oninput="filtrarPersonal()" autocomplete="off"></div>'
+        +'<input id="perSearch" value="'+esc(perQ)+'" placeholder="Buscar por nombre, No., cargo o correo..." oninput="filtrarPersonal()" autocomplete="off"></div>'
       +'<div class="per-tabs">'
-        +'<div class="perTab sel" data-f="todos" onclick="perSetFiltro(\'todos\')">Todos <span class="per-tabn" id="perN_todos"></span></div>'
+        +'<div class="perTab" data-f="todos" onclick="perSetFiltro(\'todos\')">Todos <span class="per-tabn" id="perN_todos"></span></div>'
         +'<div class="perTab" data-f="activos" onclick="perSetFiltro(\'activos\')">Activos <span class="per-tabn" id="perN_activos"></span></div>'
         +'<div class="perTab" data-f="inactivos" onclick="perSetFiltro(\'inactivos\')">Baja <span class="per-tabn" id="perN_inactivos"></span></div>'
       +'</div>'
       +((typeof puedeEditar!=='function'||puedeEditar())?'<div class="per-acc">'+'<button class="per-add" onclick="editarPersonal(null)">&#65291; Agregar empleado</button>'+'<button class="per-import" onclick="perImportarExcel()" title="Importar desde Excel">&#128228; Importar Excel</button>'+'</div>':'')
       +'<div id="perList"></div></div>';
-    if(Date.now()-lastLoad>4000||!PERSONAL.length){ cargarPersonal(pintarPersonal); } else { pintarPersonal(); } };
-  window.perSetFiltro=function(f){ perFiltro=f;
-    document.querySelectorAll('.perTab').forEach(function(el){
-      el.classList.toggle('sel', el.getAttribute('data-f')===f);
-    });
     pintarPersonal(); };
+  window.perSetFiltro=function(f){ perFiltro=f; pintarPersonal(); };
   window.filtrarPersonal=function(){ pintarPersonal(); };
   /* ===== PANEL DE ANTIGÜEDAD =====
      La fecha de ingreso sirve para trámites (bono de antigüedad, días de vacaciones,
@@ -321,11 +338,14 @@
   }
 
   function pintarPersonal(){ var cont=document.getElementById('perList'); if(!cont)return;
-    var q=((document.getElementById('perSearch')||{}).value||'').toLowerCase().trim();
+    perQ=(document.getElementById('perSearch')||{}).value||'';
+    var q=perQ.trim(), pal=normNombre(q).split(' ').filter(Boolean);
+    document.querySelectorAll('.perTab').forEach(function(el){ el.classList.toggle('sel', el.getAttribute('data-f')===perFiltro); });
+    if(!_hayPersonal){ cont.innerHTML='<div class="per-vacio"><div class="per-vacio-s">Cargando el listado…</div></div>'; return; }
     var arr=PERSONAL.filter(function(p){ if(perFiltro==='activos'&&p.activo===false)return false; if(perFiltro==='inactivos'&&p.activo!==false)return false;
       if(perFiltro==='sinfecha'&&(p.activo===false||p.fechaIngreso))return false;
-      return !q||(p.nombre||'').toLowerCase().indexOf(q)>=0||(p.noEmpleado||'').toLowerCase().indexOf(q)>=0
-        ||(p.correo||'').toLowerCase().indexOf(q)>=0||(p.cargo||'').toLowerCase().indexOf(q)>=0; });
+      if(!pal.length)return true;
+      var t=normNombre([p.nombre,p.noEmpleado,p.correo,p.cargo].join(' ')); return pal.every(function(w){ return t.indexOf(w)>=0; }); });
 
     // Contadores del encabezado y de cada pestaña
     var nAct=PERSONAL.filter(function(p){return p.activo!==false;}).length, nIna=PERSONAL.length-nAct;
@@ -433,14 +453,16 @@
     var org=PERSONAL.find(function(x){return x.__id===id;}); if(!org)return;
     var ids=bienesDePersonal(org).map(function(b){ return b.id; });
     if(!ids.length){ toast('Esta persona ya no tiene bienes a su nombre'); return; }
-    moverBienes(ids,{ alTerminar:function(){ editarPersonal(id); } });
+    moverBienes(ids);   // al terminar, render() renueva los bienes de esta misma ficha
   };
 
-  window.editarPersonal=function(id){ var p=id?PERSONAL.find(function(x){return x.__id===id;}):{renglon:'011',cargo:'',noEmpleado:'',nombre:'',dpi:'',correo:'',activo:true,fechaIngreso:'',fechaBaja:''}; if(!p)return;
-    perFotoActual=p.foto||'';
+  window.editarPersonal=function(id){ if(id&&!PERSONAL.some(function(x){return x.__id===id;})){ openPersonal(); return; } irA('empleado',id); window.scrollTo(0,0); };
+  window.renderEmpleado=function(view){ var id=mode.perId, p=id?PERSONAL.find(function(x){return x.__id===id;}):{renglon:'011',cargo:'',noEmpleado:'',nombre:'',dpi:'',correo:'',activo:true,fechaIngreso:'',fechaBaja:''};
+    if(!p){ openPersonal(); return; }
+    if(view.querySelector('.per-form')){ if(id){ document.getElementById('pf_aviso').innerHTML=avisoBajaPendiente(p); document.getElementById('pf_bienes').innerHTML=bienesAsignadosHtml(p); } return; }
+    perFotoTocada=false; perFotoActual=p.foto||'';
     perFotoThumb=p.fotoThumb||'';
     perUbicActual=p.ubicacion||'';
-    var view=document.getElementById('view');
     function f(l,k,val,tipo,hint){
       return '<label class="per-fld"><span class="per-lbl">'+l+'</span>'
         +'<input type="'+(tipo||'text')+'" id="pf_'+k+'" value="'+esc(val||'')+'"'+(tipo==='date'?' max="'+hoyISO()+'"':'')+'>'
@@ -486,8 +508,8 @@
       +'</div>'
       +'<button class="per-guardar" onclick="guardarPersonal(\''+(id||'')+'\')">Guardar</button>'
       +(id?'<button class="per-toggle" onclick="togglePersonal(\''+id+'\','+act+')">'+(act?'Marcar INACTIVO (ya no labora)':'Reactivar empleado')+'</button>':'')
-      +(id?avisoBajaPendiente(p):'')
-      +(id?'<div class="per-sec"><h3>&#128230; Bienes asignados</h3>'+bienesAsignadosHtml(p)+'</div>':'')
+      +(id?'<div id="pf_aviso">'+avisoBajaPendiente(p)+'</div>':'')
+      +(id?'<div class="per-sec"><h3>&#128230; Bienes asignados</h3><div id="pf_bienes">'+bienesAsignadosHtml(p)+'</div></div>':'')
       +'</div>';
     // Foto completa: si el empleado ya existe y su foto vive aparte, se trae para la
     // vista previa; y si viene de un registro viejo (foto embebida sin miniatura), se
@@ -496,14 +518,15 @@
       if(!perFotoActual && (p.tieneFoto || p.fotoThumb)){
         db().collection('personalFoto').doc(id).get().then(function(snap){
           var full=snap&&snap.exists?(snap.data().foto||''):'';
-          if(full){ perFotoActual=full; if(!perFotoThumb){ hacerThumb(full,function(t){perFotoThumb=t||'';}); } pintarPreviewFoto(); }
+          if(full && mode.perId===id && !perFotoTocada){ perFotoActual=full; if(!perFotoThumb){ hacerThumb(full,function(t){perFotoThumb=t||'';}); } pintarPreviewFoto(); }
         }).catch(function(){});
       } else if(perFotoActual && !perFotoThumb){
         hacerThumb(perFotoActual,function(t){ perFotoThumb=t||''; });
       }
     }
   };
-  window.guardarPersonal=function(id){ if(typeof requiereEdicion==='function' && !requiereEdicion())return;
+  var _guardando=false;
+  window.guardarPersonal=function(id){ if(typeof requiereEdicion==='function' && !requiereEdicion())return; if(_guardando)return;
     var g=function(k){var el=document.getElementById('pf_'+k);return el?el.value.trim():'';};
     var noEmp=g('noEmpleado'),nom=g('nombre'); if(!nom){toast('El nombre es obligatorio');return;} if(!noEmp){toast('El No. de empleado es obligatorio');return;}
     var dup=PERSONAL.find(function(x){return x.noEmpleado===noEmp&&x.__id!==id;}); if(dup){toast('Ya existe un empleado con ese No.: '+dup.nombre);return;}
@@ -516,16 +539,23 @@
     if(fIng && fBaja && parseISO(fIng) && parseISO(fBaja) && parseISO(fBaja)<parseISO(fIng)){
       toast('La fecha de baja no puede ser anterior al ingreso'); return; }
     var data={nombre:nom,noEmpleado:noEmp,renglon:g('renglon'),cargo:g('cargo'),dpi:g('dpi'),correo:g('correo'),ubicacion:perUbicActual||'',
-      fotoThumb:perFotoThumb||'', tieneFoto:!!perFotoActual, foto:'',   // la foto completa va en 'personalFoto'; 'foto' se limpia por peso
       fechaIngreso:fIng,activo:act,fechaBaja:fBaja,actualizado:new Date().toISOString()};
     var docId=id||noEmp.replace(/[^\w-]/g,'_'); if(!id)data.creado=new Date().toISOString();
+    // La foto solo se escribe si se cambió aquí (o si venía en el formato viejo, dentro de la ficha).
+    // Antes se guardaba siempre lo que hubiera en pantalla: sin señal la foto no había llegado a
+    // cargar y guardar cualquier otro dato la dejaba en blanco.
+    var ant=PERSONAL.find(function(x){return x.__id===id;})||{}, foto=perFotoActual;
+    if(perFotoTocada || ant.foto || !id){
+      data.fotoThumb=perFotoThumb||''; data.tieneFoto=!!foto; data.foto='';   // completa va en 'personalFoto', por peso
+      db().collection('personalFoto').doc(docId).set({foto:foto||''},{merge:true}).catch(function(){});
+    }
+    _guardando=true; setTimeout(function(){ _guardando=false; },2500);
     db().collection('personal').doc(docId).set(data,{merge:true}).then(function(){
-      db().collection('personalFoto').doc(docId).set({foto:perFotoActual||''},{merge:true}).catch(function(){});
-      toast('Empleado guardado'); cargarPersonal(openPersonal);
-    }).catch(function(e){toast('Error al guardar');console.error(e);}); };
+      _guardando=false; toast('Empleado guardado'); if(mode.view==='empleado') openPersonal();
+    }).catch(function(e){_guardando=false;toast('No se pudo guardar');console.error(e);}); };
   function aplicarBaja(id,activo,fechaBaja){
     return db().collection('personal').doc(id).set({activo:activo,fechaBaja:fechaBaja,actualizado:new Date().toISOString()},{merge:true})
-      .then(function(){ toast(activo?'Reactivado':('Marcado de baja'+(fechaBaja?' el '+fmtFechaISO(fechaBaja):'')));cargarPersonal(openPersonal); })
+      .then(function(){ toast(activo?'Reactivado':('Marcado de baja'+(fechaBaja?' el '+fmtFechaISO(fechaBaja):'')));if(mode.view==='empleado') openPersonal(); })
       .catch(function(e){ console.error(e); toast('No se pudo guardar'); }); }
   window.togglePersonal=function(id,a){ if(typeof requiereEdicion==='function' && !requiereEdicion())return;
     if(!a){ aplicarBaja(id,true,''); return; } // reactivar: se limpia la fecha de baja
@@ -550,5 +580,5 @@
 
   // Aviso en la ficha de un responsable que ya no está en el listado.
   var _rp=window.renderPerson; window.renderPerson=function(){ var r=_rp.apply(this,arguments); setTimeout(sugerirEnFicha,0); return r; };
-  firebase.auth().onAuthStateChanged(function(u){ if(u) setTimeout(function(){ cargarPersonal(); },1200); });
+  firebase.auth().onAuthStateChanged(function(u){ if(u) setTimeout(function(){ cargarPersonal(); },1200); else soltarPersonal(); });
 })();

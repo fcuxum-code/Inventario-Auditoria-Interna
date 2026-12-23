@@ -450,6 +450,7 @@
   window.generarExcel = function(){
     closeMenu();
     toast("Preparando el reporte…");
+    var siguio = false; setTimeout(function(){ document.addEventListener("click", function(){ siguio = true; }, {once:true, capture:true}); }, 0);
     var X = null, wb = null, filename = "";
     cargarLib().then(function(lib){
       X = lib;
@@ -464,7 +465,11 @@
       filename = "Inventario_AI_" + new Date().toISOString().slice(0,10) + ".xlsx";
       X.writeFile(wb, filename, { cellDates:true });
       toast("Reporte generado ✓ (revise Descargas)");
-      setTimeout(function(){ ofrecerEnvio(X, wb, filename); }, 500);
+      // El reporte puede tardar. Si mientras tanto se siguió trabajando, no se le abre un panel encima: queda en el aviso.
+      setTimeout(function(){
+        if(siguio) toastAccion("Reporte generado ✓ (revise Descargas)", "Enviar por correo", function(){ ofrecerEnvio(X, wb, filename); });
+        else ofrecerEnvio(X, wb, filename);
+      }, 500);
     }).catch(function(e){
       toast("No se pudo generar el reporte: " + (e.message||e));
     });
