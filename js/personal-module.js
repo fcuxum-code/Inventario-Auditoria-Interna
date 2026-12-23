@@ -232,7 +232,7 @@
   };
   var _activoRecuerdo={};   // se consulta por cada responsable en cada dibujo del inicio
   function esActivo(nombre){ if(!PACTIVOS)return true; if(!(nombre in _activoRecuerdo)) _activoRecuerdo[nombre]=calcularActivo(nombre); return _activoRecuerdo[nombre]; }
-  window.responsableFuera=function(nombre){ nombre=(nombre||'').trim(); return !!(nombre && PACTIVOS && PACTIVOS.length && !esActivo(nombre)); };   // sin listado cargado no se puede afirmar que alguien ya no está
+  window.responsableFuera=function(nombre){ nombre=(nombre||'').trim(); if(/^EMPLEADO \d+$/.test(nombre)) return false; return !!(nombre && PACTIVOS && PACTIVOS.length && !esActivo(nombre)); };   // sin listado cargado no se puede afirmar que alguien ya no está
   window.ubicacionDePersona=function(nombre){ var n=normNombre(nombre), p=PERSONAL.find(function(x){ return normNombre(x.nombre)===n; }); return (p&&p.ubicacion)||""; };
   window.cargarPersonalOtraVez=function(){ cargarPersonal(); };
   function calcularActivo(nombre){ var ns=tset(nombre),ka=Object.keys(ns); if(!ka.length)return true;

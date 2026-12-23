@@ -11,15 +11,31 @@
 
   /* A quién se le puede dar: todas las tarjetas activas y, además, el personal que aún no tiene. */
   function destinos(){
-    var lista = tarjetasActivas().map(function(t){ return { id:t.id, numero:t.numero||"", nombre:t.responsable||"", empleado:t.empleado||"", correo:t.correo||"", n:bienesDe(t.id).length }; });
+    // Muchas tarjetas no guardan el No. de empleado ni el correo: se toman de su ficha en Personal.
+    var P = typeof listaPersonal==="function" ? listaPersonal() : [], porNom = {}, porNum = {};
+    P.forEach(function(p){ porNom[normNombre(p.nombre)] = p; if(p.empleado) porNum["#"+p.empleado] = p; });
+    var lista = tarjetasActivas().map(function(t){ var p = porNom[normNombre(t.responsable)] || (t.empleado && porNum["#"+t.empleado]) || {};
+      return { id:t.id, numero:t.numero||"", nombre:t.responsable||"", empleado:String(t.empleado||p.empleado||""), correo:t.correo||p.correo||"", n:bienesDe(t.id).length, otro:p.nombre||"" }; });
     var con = {}; lista.forEach(function(d){ con[normNombre(d.nombre)] = 1; if(d.empleado) con["#"+d.empleado] = 1; });
-    (typeof listaPersonal==="function" ? listaPersonal() : []).forEach(function(p){
+    P.forEach(function(p){
       if(con[normNombre(p.nombre)] || (p.empleado && con["#"+p.empleado])) return;
-      lista.push({ id:null, numero:"", nombre:p.nombre, empleado:p.empleado||"", correo:p.correo||"", n:0 });
+      lista.push({ id:null, numero:"", nombre:p.nombre, empleado:String(p.empleado||""), correo:p.correo||"", n:0 });
     });
     return lista.filter(function(d){ return d.nombre; }).sort(function(a,b){ return a.nombre.localeCompare(b.nombre); });
   }
-  window.moverDestinos = destinos;
+  /* Busca por nombre, No. de tarjeta o de empleado. Con un número, el que coincide exacto va primero. */
+  window.moverBuscarPersona = function(txt){
+    var q = normNombre(txt), pal = q.split(" ").filter(Boolean);
+    function exacto(d){ return q && (String(d.empleado)===q || String(d.numero)===q) ? 0 : 1; }
+    return destinos().filter(function(d){ var t = [normNombre(d.nombre), normNombre(d.otro), d.numero, d.empleado].join(" "); return pal.every(function(p){ return t.indexOf(p)>=0; }); })
+      .map(function(d,i){ return [exacto(d), i, d]; }).sort(function(a,b){ return a[0]-b[0] || a[1]-b[1]; }).map(function(x){ return x[2]; });
+  };
+  /* Lo escrito no coincide con nadie: persona nueva. Si es un número, es su No. de empleado y el nombre queda pendiente. */
+  window.moverPersonaNueva = function(txt){
+    txt = txt.trim(); var num = /^\d{3,}$/.test(txt);
+    return num || txt.length>4 ? { id:null, numero:"", nombre:num?"EMPLEADO "+txt:txt, empleado:num?txt:"", correo:"", n:0, soloNumero:num } : null;
+  };
+  window.moverDetalle = function(d){ return (d.numero ? 'Tarjeta '+esc(d.numero) : d.id ? 'Tarjeta provisional' : 'Aún sin tarjeta: se le crea una provisional')+(d.empleado && d.nombre!=="EMPLEADO "+d.empleado ? ' · Empleado '+esc(d.empleado) : ''); };
   // Con la persona ya elegida (js/asignar.js). destino.id vacío = se le crea tarjeta provisional.
   window.moverA = function(ids, destino, opc){ if(requiereEdicion()) ejecutar(Object.assign({ ids:ids, destino:destino, verif:true, ubic:null }, opc||{})); };
   window.moverBienes = function(ids, opc){
@@ -38,23 +54,18 @@
     setTimeout(function(){ var q = document.getElementById("mvQ"); if(q) q.focus(); }, 200);
   };
   function filtrar(){
-    var q = normNombre((document.getElementById("mvQ")||{}).value||""), pal = q.split(" ").filter(Boolean);
+    var libre = (document.getElementById("mvQ")||{value:""}).value.trim(), nueva = moverPersonaNueva(libre);
     var unico = M.ids.every(function(i){ return BIENES[i] && BIENES[i].tarjetaId===BIENES[M.ids[0]].tarjetaId; }) ? BIENES[M.ids[0]].tarjetaId : null;
-    M.vista = destinos().filter(function(d){
-      if(d.id && d.id===unico) return false;       // ya lo tiene esa persona
-      var t = normNombre(d.nombre)+" "+d.numero+" "+d.empleado;
-      return pal.every(function(p){ return t.indexOf(p)>=0; });
-    }).slice(0,60);
-    var libre = (document.getElementById("mvQ")||{value:""}).value.trim();
+    M.vista = moverBuscarPersona(libre).filter(function(d){ return !(d.id && d.id===unico); }).slice(0,60);   // unico: ya lo tiene esa persona
     document.getElementById("mvLista").innerHTML = M.vista.map(function(d,i){
       return '<div class="tlist-item" onclick="moverElegir('+i+')"><div><b>'+esc(d.nombre)+'</b><small>'
-        + (d.id ? (d.numero ? 'Tarjeta '+esc(d.numero) : 'Tarjeta provisional')+' · '+plural(d.n) : 'Aún sin tarjeta: se le crea una provisional')
+        + moverDetalle(d)+(d.id ? ' · '+plural(d.n) : '')
         + '</small></div><span style="color:var(--chev)">›</span></div>'; }).join("")
-      || (libre.length>4 ? '<div class="hint">Nadie con ese nombre.</div><button class="act q" onclick="moverNuevo()">Usar «'+esc(libre)+'» como persona nueva</button>' : '<div class="hint">Sin coincidencias.</div>');
+      || (nueva ? '<div class="hint">'+(nueva.soloNumero?'Nadie con ese número.':'Nadie con ese nombre.')+'</div><button class="act q" onclick="moverNuevo()">'+(nueva.soloNumero?'Usar empleado No. '+esc(libre)+' (nombre pendiente)':'Usar «'+esc(libre)+'» como persona nueva')+'</button>' : '<div class="hint">Sin coincidencias.</div>');
   }
   window.moverFiltrar = filtrar;
   window.moverElegir = function(i){ M.destino = M.vista[i]; if(M.destino) confirmar(); };
-  window.moverNuevo = function(){ M.destino = { id:null, numero:"", nombre:document.getElementById("mvQ").value.trim(), empleado:"", correo:"", n:0 }; confirmar(); };
+  window.moverNuevo = function(){ M.destino = moverPersonaNueva(document.getElementById("mvQ").value); if(M.destino) confirmar(); };
   function confirmar(){
     var d = M.destino;
     hoja().innerHTML = '<div class="grip"></div><h3>'+plural(M.ids.length)+' → '+esc(d.nombre)+'</h3>'

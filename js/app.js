@@ -388,7 +388,7 @@ function statsGlobales(){
     as400Pct: tarjs.length ? Math.round(as400Ok/tarjs.length*100) : 0 };
 }
 /* ================= FILTROS DE BÚSQUEDA ================= */
-function filtrosVacios(){ return { asig:"", compra:"", compraMes:"", ubic:"", estado:"", categoria:"", as400:"", pend:"", oficial:"" }; }
+function filtrosVacios(){ return { asig:"", compra:"", compraMes:"", ubic:"", estado:"", categoria:"", as400:"", pend:"", oficial:"", num:"" }; }
 let searchFiltros = filtrosVacios();
 let mostrarFiltros = false;
 let filtrosPocos = false;   // en "Bienes nuevos" se ven solo asignación y fecha; el resto, en "Más filtros"
@@ -476,6 +476,8 @@ function bienCoincideFiltros(b){
   if(searchFiltros.asig==="NO" && b.tarjetaId) return false;
   if(searchFiltros.asig==="SI" && !b.tarjetaId) return false;
   if(!coincideCompra(b)) return false;
+  if(searchFiltros.num==="AS" && !numerosDe(b).faltaAs400) return false;
+  if(searchFiltros.num==="SIC" && !numerosDe(b).faltaSicoin) return false;
   if(searchFiltros.pend==="SI" && b.existe) return false;   // solo lo que falta verificar
   if(searchFiltros.pend==="NO" && !b.existe) return false;  // solo lo ya verificado
   if(searchFiltros.ubic && b.ubicacion!==searchFiltros.ubic) return false;
@@ -1098,7 +1100,8 @@ function itemCard(b, showOwner, extraChip, selUI){
     : '';
   return '<div class="item '+cls+(selUI && selSet.has(id)?' ofsel':'')+'" id="it_'+id+'">'
     +selBox
-    +'<div class="itop"><span class="inv">'+esc(b.codigo)+(b.codigoSiges?' <small style="font-weight:600;color:var(--gris2)">· SICOIN '+esc(b.codigoSiges)+'</small>':'')+'</span><span class="val">'+money(b.valor)+'</span></div>'
+    +'<div class="itop">'+numerosHtml(b)+'<span class="val">'+money(b.valor)+'</span></div>'
+    +numerosFaltan(b)
     +'<div class="ochips">'+bajaChip+chipCategoria(b)+chipTipo(b.tipo)+nuevo+pendChip+dup+(extraChip||"")+'</div>'
     +descField
     +(b.fechaCompra && (b.esNuevo || !b.tarjetaId || searchFiltros.compra) ? '<div class="powner">Comprado: '+esc(b.fechaCompra)+'</div>' : '')
@@ -1263,68 +1266,7 @@ function abrirCorregirNumero(){
     cambiarNumeroBien(b.id);   // pide el número correcto y hace el cambio
   });
 }
-function cambiarNumeroBien(id){
-  if(!requiereEdicion()) return;
-  const b = BIENES[id]; if(!b) return;
-  const viejo = b.codigo||"";
-  pedirTexto("Corregir número de bien",
-    "Escriba el número de bien correcto. Se conserva todo (descripción, marca, serie, tarjeta, foto e historial).",
-    viejo, "text", function(val){
-    const nuevo = (val||"").trim();
-    if(!nuevo) return;
-    if(nuevo === viejo){ toast("Es el mismo número"); return; }
-    const nuevoId = bienDocId(nuevo);
-    if(nuevoId !== id && (BIENES[nuevoId] || BAJAS[nuevoId])){
-      alert('Ya existe otro bien con el número "'+nuevo+'". Revise ese registro o use otro número.');
-      return;
-    }
-    if(!confirm('¿Cambiar el número de bien de "'+viejo+'" a "'+nuevo+'"?\n\nSe conserva toda la información y el historial. No se borra ningún dato.')) return;
-    const sello = firebase.firestore.FieldValue.serverTimestamp();
-    db.collection("movimientos").where("codigo","==",viejo).get().then(function(snap){
-      const ops = [];
-      if(nuevoId === id){
-        ops.push({t:"update", ref: db.collection("bienes").doc(id), data:{codigo:nuevo, actualizado:sello}});
-      } else {
-        const data = Object.assign({}, b); delete data.id; data.codigo = nuevo; data.actualizado = sello;
-        ops.push({t:"set", ref: db.collection("bienes").doc(nuevoId), data:data});
-        ops.push({t:"delete", ref: db.collection("bienes").doc(id)});
-      }
-      snap.docs.forEach(function(d){ ops.push({t:"update", ref:d.ref, data:{codigo:nuevo}}); });
-      ops.push({t:"set", ref: db.collection("movimientos").doc(), data:{
-        codigo: nuevo, tipoMovimiento:"CORRECCION_NUMERO",
-        tarjetaAnteriorNumero:"", responsableAnterior:"",
-        tarjetaNuevaNumero: b.tarjetaNumero||"", responsableNuevo: b.responsable||"",
-        estado: b.estado||"", ubicacion: b.ubicacion||"",
-        observaciones: 'Número corregido de '+viejo+' a '+nuevo,
-        fecha: sello, fechaTxt: today(), capturadoPor: META.by||"", cuenta: miCuenta()
-      }});
-      // Lotes de 400 operaciones para no pasar el límite de 500.
-      let p = Promise.resolve();
-      for(let i=0;i<ops.length;i+=400){
-        const grupo = ops.slice(i,i+400);
-        p = p.then(function(){
-          const batch = db.batch();
-          grupo.forEach(function(o){
-            if(o.t==="set") batch.set(o.ref, o.data);
-            else if(o.t==="update") batch.update(o.ref, o.data);
-            else if(o.t==="delete") batch.delete(o.ref);
-          });
-          return batch.commit();
-        });
-      }
-      return p;
-    }).then(function(){
-      // Si cambió la llave, llevar también la foto guardada en el teléfono al nuevo número.
-      if(nuevoId !== id){
-        fotoGet("B"+id).then(function(rec){
-          if(rec){ fotoPut(Object.assign({}, rec, {k:"B"+nuevoId})).then(function(){ fotoDel("B"+id); }).catch(function(){}); }
-        }).catch(function(){});
-      }
-      toast('Número corregido a '+nuevo+' ✓');
-      if(typeof render==="function") render();
-    }).catch(function(){ toast("No se pudo corregir (revise conexión)"); });
-  });
-}
+/* cambiarNumeroBien, y agregar el No. AS-400 o SICOIN que falte: js/numeros.js */
 /* Botones para elegir la ubicación de la lista estándar (LOCS). Se usan igual en la
    verificación de un bien (Responsables) y en Nueva toma, para que la ubicación se
    escoja siempre de las mismas opciones y quede marcada al tocar (no como texto libre,
@@ -1366,7 +1308,7 @@ const TIPO_MOV_TXT = {
   DESCARGADO: "Retirado de la tarjeta",
   DESASIGNADO: "Desasignado (pasó a pendientes de asignar)",
   OPERADO_AS400: "Traslado operado en AS-400",
-  BAJA_AUTORIZADA: "Baja autorizada", BAJA_REVERTIDA: "Baja revertida", CORRECCION_NUMERO: "Número corregido"
+  BAJA_AUTORIZADA: "Baja autorizada", BAJA_REVERTIDA: "Baja revertida", CORRECCION_NUMERO: "Número corregido", NUMERO_AGREGADO: "Número agregado"
 };
 function descargarBien(id){
   if(!requiereEdicion()) return;
@@ -1408,7 +1350,8 @@ function verHistorial(id){
     +'<div id="histBody"><div class="hint">Cargando…</div></div>'
     +'<button class="act o" onclick="closeMenu()">Cerrar</button>';
   showSheet();
-  db.collection("movimientos").where("codigo","==",codigo).get().then(function(snap){
+  // Incluye lo anotado con números que tuvo antes (por si aún no se pasó al actual).
+  db.collection("movimientos").where("codigo","in",[codigo].concat((b&&b.numerosAnteriores)||[]).slice(0,10)).get().then(function(snap){
     const movs = snap.docs.map(function(d){ return d.data(); });
     movs.sort(function(a,b2){
       const ta = (a.fecha && a.fecha.toMillis) ? a.fecha.toMillis() : 0;
@@ -1685,6 +1628,9 @@ function renderBarraFiltros(){
      + '<option value="SINASIG" '+(searchFiltros.oficial==="SINASIG"?"selected":"")+'>Con tarjeta oficial, sin asignar aquí</option>'
      + '<option value="SINDATO" '+(searchFiltros.oficial==="SINDATO"?"selected":"")+'>No aparece en el reporte AS-400</option>'
      + '</select>';
+  h += '<select onchange="setFiltroBusqueda(\'num\',this.value)"><option value="">Números (todos)</option>'
+     + '<option value="AS" '+(searchFiltros.num==="AS"?"selected":"")+'>Les falta el No. AS-400</option>'
+     + '<option value="SIC" '+(searchFiltros.num==="SIC"?"selected":"")+'>Les falta el No. SICOIN</option></select>';
   // Los que están puestos se resaltan (y se ven siempre, aunque estén en "Más filtros").
   h = h.replace(/<select onchange="setFiltroBusqueda\('(\w+)'/g, function(m,c){ return '<select class="mas'+(searchFiltros[c]?' on':'')+'"'+m.slice(7); });
   if(filtrosPocos) h += '<span class="moretog" onclick="filtrosPocos=false;render()">'+icon('sliders',13)+' Más filtros</span>';
@@ -1707,7 +1653,7 @@ function renderSearch(v){
     const b=BIENES[id];
     if(!bienCoincideFiltros(b)) return false;
     if(!q) return true;
-    return coincide([b.codigo, b.descripcion, b.responsable, b.tarjetaNumero, b.codigoSiges, b.colaborador, b.modelo, b.serie, b.as400Responsable, b.as400Tarjeta, b.fechaCompra]);
+    return coincide([b.codigo, b.descripcion, b.responsable, b.tarjetaNumero, b.codigoSiges, b.colaborador, b.modelo, b.serie, b.as400Responsable, b.as400Tarjeta, b.fechaCompra, (b.numerosAnteriores||[]).join(" ")]);
   });
   // Al filtrar por compra, lo más reciente va primero.
   if(searchFiltros.compra) ids.sort(function(x,y){ const a=fechaCompraDe(BIENES[x]), b=fechaCompraDe(BIENES[y]); return (b?b.orden:0)-(a?a.orden:0) || x.localeCompare(y); });
@@ -2463,24 +2409,14 @@ function pickPersona(i){
   closeMenu(); render();
 }
 
-/* ---------- Asignar el número real a una tarjeta provisional ---------- */
-function asignarNumeroTarjeta(id){
-  if(!requiereEdicion()) return;
-  const t = TARJETAS[id]; if(!t) return;
-  pedirTexto("Asignar número de tarjeta", "Escriba el número real de la tarjeta de responsabilidad de "+(t.responsable||"esta persona")+".", t.numero||"", "text", function(val){
-    const num = (val||"").trim(); if(!num) return;
-    const batch = loteLargo();
-    batch.set(db.collection("tarjetas").doc(id), { numero:num, provisional:false, actualizada: firebase.firestore.FieldValue.serverTimestamp() }, {merge:true});
-    bienesDe(id).forEach(function(b){ batch.update(db.collection("bienes").doc(b.id), { tarjetaNumero:num }); });
-    batch.commit().then(function(){ toast("Número de tarjeta asignado ✓"); }).catch(function(){ toast("No se pudo guardar (revise conexión)"); });
-  });
-}
-
+/* asignarNumeroTarjeta: js/tarjetas-pend.js */
 function buscarBienPorCodigoOSiges(raw){
   const cn = bienDocId(raw);
   if(BIENES[cn]) return BIENES[cn];
   const n = norm(raw);
-  return Object.values(BIENES).find(function(b){ return b.codigoSiges && norm(b.codigoSiges)===n; }) || null;
+  const L = Object.values(BIENES);
+  return L.find(function(b){ return b.codigoSiges && norm(b.codigoSiges)===n; })
+      || L.find(function(b){ return (b.numerosAnteriores||[]).some(function(x){ return norm(x)===n; }); }) || null;   // etiqueta impresa con el número de antes
 }
 /* Agrega un bien a la toma por su número. La usan el campo de texto y el escáner. */
 function addInv(){
@@ -2624,7 +2560,10 @@ function saveSession(){
     batch.set(db.collection("tarjetas").doc(dest.id), {firmaRecibida:true, firmaFecha:nowTxt, firmaPersona:s.persona}, {merge:true});
   }
   s.items.forEach(function(it){
-    const cn = bienDocId(it.codigo);
+    // Si mientras tanto se le agregó o corrigió el número, es el mismo bien con su número actual.
+    const ya = buscarBienPorCodigoOSiges(it.codigo);
+    if(ya) it.codigo = ya.codigo;
+    const cn = ya ? ya.id : bienDocId(it.codigo);
     const ref = db.collection("bienes").doc(cn);
     // "Ya no lo tiene": si el bien sigue en ESTA tarjeta, se suelta a Pendientes de asignar
     // (guardando de quién era). Si ya lo tiene otra persona (lo trasladaron), se respeta.
@@ -2889,7 +2828,7 @@ function procesarFilasImportadas(rows, nombreHoja, totalHojas){
     if(!esCodigoValido(cod)){ invalidos++; return; }
     const id = bienDocId(cod);
     if(vistos[id]) return; vistos[id]=1;
-    if(BIENES[id] || BAJAS[id]){ existentes++; return; }
+    if(BAJAS[id] || buscarBienPorCodigoOSiges(cod)){ existentes++; return; }
     nuevos.push({ id:id, codigo:cod,
       codigoSiges: colSiges? String(r[colSiges]==null?"":r[colSiges]).trim() : "",
       descripcion: colDesc? String(r[colDesc]==null?"":r[colDesc]).trim() : "",

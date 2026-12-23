@@ -21,6 +21,8 @@
     var d = Object.assign({}, datos, {fotos:[]});   // van los enlaces de las fotos, no las fotos: no cabrían en la cola
     agregar({t:"correo", datos:d}, "c:"+Date.now()+Math.random().toString(36).slice(2,6));
   };
+  // El bien cambió de número (js/numeros.js): su foto pendiente sigue siendo suya.
+  window.colaRenombrar = function(de, a){ escribir(leer().map(function(x){ return x.k===de ? Object.assign({}, x, {k:a, id:"f:"+a}) : x; })); };
   window.enviosPendientes = function(){
     var c = leer(); return { fotos: c.filter(function(x){return x.t==="foto";}).length, correos: c.filter(function(x){return x.t==="correo";}).length };
   };
@@ -31,6 +33,7 @@
       return subirFoto(x.nombre, r.b64).then(function(url){
         if(!url) return false;
         var id = x.k.slice(1), tipo = x.k[0];
+        if(tipo==="B" && !BIENES[id] && !BAJAS[id]){ var b = buscarBienPorCodigoOSiges(id); if(b) id = b.id; }   // cambió de número mientras se subía
         var ref = tipo==="B" ? db.collection("bienes").doc(id) : tipo==="H" ? db.collection("hallazgos").doc(id) : db.collection("tarjetas").doc(id);
         return ref.update(tipo==="S" ? {firmaUrl:url} : {fotoUrl:url}).catch(function(){}).then(function(){ return true; });
       });

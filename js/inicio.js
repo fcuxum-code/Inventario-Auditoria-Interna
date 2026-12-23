@@ -22,6 +22,8 @@
     var sig = d.faltan.filter(function(x){ return x.t.id===ult; })[0] || d.faltan[0];
     if(sig) r("prin","play",(sig.t.id===ult?"Seguir con ":"Empezar con ")+(sig.t.responsable||""), pl(sig.f,"Falta 1 bien","Faltan "+sig.f+" bienes")+" · "+d.porVerificar+" en total, "+d.faltan.length+pl(d.faltan.length," persona"," personas"),"openPerson('"+sig.t.id+"')");
     if(d.sinAsignar) r("","user",d.sinAsignar+pl(d.sinAsignar," bien sin asignar"," bienes sin asignar"), d.viejos?d.viejos+" con más de "+UMBRAL_DIAS_PENDIENTE+" días":"Nadie los tiene a su nombre","openPendientes()");
+    var tp = tarjetasPendientes().length;
+    if(tp && ed) r("","clipboardCheck",tp+pl(tp," persona sin número de tarjeta"," personas sin número de tarjeta"),"Ya tienen bienes; falta indicar a qué tarjeta van","abrirTarjetasPendientes()");
     var tr = trasladosAS400(), nt = tr.grupos.length;
     if(tr.total) r("","swap",tr.total+pl(tr.total," bien por trasladar en AS-400"," bienes por trasladar en AS-400"),nt+pl(nt," traslado: lo tiene"," traslados: los tiene")+" alguien distinto al de la tarjeta oficial","abrirTrasladosAS400()");
     if(d.no) r("mal","alertTriangle",d.no+pl(d.no," bien no encontrado"," bienes no encontrados"),"Marcados NO en la revisión","abrirDiscrepancias()");
