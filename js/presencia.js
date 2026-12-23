@@ -20,12 +20,17 @@
 
   function escribirSenal(){
     var u = firebase.auth().currentUser; if(!u) return;
-    db().collection('presencia').doc(u.uid).set({
+    // Sin señal no se acumulan latidos en la cola, y con la app en segundo plano no se está "en línea".
+    if(navigator.onLine===false || document.hidden) return;
+    window.nubeSinContar = true;
+    var envio = db().collection('presencia').doc(u.uid).set({
       email: u.email || '',
       rol: (typeof MI_ROL!=='undefined' ? MI_ROL : 'editor'),
       ultimo: firebase.firestore.FieldValue.serverTimestamp(),
       agente: (navigator.userAgent||'').slice(0,140)
-    }, {merge:true}).catch(function(err){
+    }, {merge:true});
+    window.nubeSinContar = false;
+    envio.catch(function(err){
       if(err && err.code==='permission-denied'){ denegado = true; pintarChip(); }
     });
   }

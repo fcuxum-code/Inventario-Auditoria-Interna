@@ -9,14 +9,30 @@
       más que Configuración, que se toca una sola vez.
    2. Funde la sección "Aplicación" (una sola opción: Instalar) dentro de "Configuración",
       para quitar un encabezado suelto.
-   3. El apretado del espaciado va en el CSS (.mitem y .msec).
+   3. Pone arriba un buscador y los accesos más usados, y pliega cada sección.
 
    Debe cargar DESPUÉS de todos los módulos que agregan opciones al menú, para verlas todas. */
 (function(){
   "use strict";
 
   // Orden en que deben quedar las secciones. Las que no estén aquí van al final, en su orden.
-  var ORDEN = ["Revisar", "Procedimientos", "Reportes", "Herramientas", "Configuración", "Cuenta"];
+  var ORDEN = ["Revisar", "Oficios y correcciones", "Reportes", "Procedimientos", "Herramientas", "Respaldo y cierre", "Configuración", "Cuenta"];
+  /* Lo que más se usa, a un toque. El resto queda en secciones plegadas y con buscador: el menú
+     pasaba de 20 opciones seguidas y había que recorrerlo entero para encontrar una. */
+  var RAPIDOS = [["abrirOficioEgreso()","clipboardCheck","Oficio de egreso"],["abrirTrasladosAS400()","swap","Traslados AS-400"],["generarExcel()","barChart","Reporte Excel"],
+                 ["abrirSyncAS400()","refreshCw","Sincronizar AS-400"],["abrirBajas()","trash","Bajas"],["abrirRespaldo()","shield","Respaldo"]];
+  var abiertas = {};
+  function sinTilde(x){ return String(x||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase(); }
+  window.menuBuscar = function(q){
+    var p = sinTilde(q).split(/\s+/).filter(Boolean), raiz = document.getElementById("sheet"), n = 0;
+    raiz.querySelectorAll(".mgrp").forEach(function(g){
+      var hay = 0;
+      g.querySelectorAll(".mitem,.fld,.note").forEach(function(it){ var t = sinTilde(it.textContent), si = p.every(function(w){ return t.indexOf(w)>=0; }); it.style.display = si?"":"none"; if(si) hay++; });
+      g.style.display = hay?"":"none"; g.open = p.length ? hay>0 : !!abiertas[g.dataset.n]; n += hay;
+    });
+    raiz.querySelector(".mrap").style.display = p.length?"none":""; raiz.querySelector("#mNada").style.display = n?"none":"";
+  };
+  window.menuPlegar = function(d){ var q = document.getElementById("mq"); if(q && !q.value) abiertas[d.dataset.n] = d.open; };
 
   function compactar(){
     var sheet = document.getElementById("sheet");
@@ -57,11 +73,17 @@
       return ia - ib;
     });
 
-    // Reanexar en el orden nuevo. appendChild mueve el nodo existente (no lo duplica), así
-    // que la cabecera se queda arriba y las secciones caen después, ya ordenadas.
+    var ed = typeof puedeEditar!=="function" || puedeEditar();
+    var tope = document.createElement("div");
+    tope.innerHTML = '<input id="mq" class="offld" type="search" placeholder="¿Qué necesita hacer?" autocomplete="off" oninput="menuBuscar(this.value)">'
+      + '<div class="mrap">'+RAPIDOS.filter(function(r){ return ed || r[0]!=="abrirSyncAS400()"; }).map(function(r){ return '<button onclick="'+r[0]+'">'+icon(r[1],20)+'<span>'+r[2]+'</span></button>'; }).join("")+'</div>'
+      + '<div id="mNada" class="hint" style="display:none">No hay ninguna opción con ese nombre.</div>';
+    sheet.appendChild(tope);
+    // appendChild mueve los nodos que ya existen (no los duplica): cada opción conserva su onclick.
     grupos.forEach(function(g){
-      sheet.appendChild(g.header);
-      g.items.forEach(function(it){ sheet.appendChild(it); });
+      var d = document.createElement("details"); d.className = "mgrp"; d.dataset.n = g.nom; d.open = !!abiertas[g.nom]; d.setAttribute("ontoggle","menuPlegar(this)");
+      d.innerHTML = '<summary>'+g.nom+'<small>'+g.items.filter(function(x){ return x.classList.contains("mitem"); }).length+'</small></summary>';
+      g.items.forEach(function(it){ d.appendChild(it); }); g.header.remove(); sheet.appendChild(d);
     });
   }
 

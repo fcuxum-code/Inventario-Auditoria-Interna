@@ -103,18 +103,7 @@
       + '</div>';
   }
 
-  function guardarVerif(b, val, estado){
-    var patch = { existe: val, actualizado: firebase.firestore.FieldValue.serverTimestamp(),
-                  fechaVerificacion: today(), verificadoPor: (META.by||"") };
-    if(estado) patch.estado = estado;
-    firebase.firestore().collection("bienes").doc(b.id).update(patch)
-      .catch(function(){ toast("No se pudo guardar (revise conexión)"); });
-    if(typeof logMovimiento==="function"){
-      logMovimiento(b, {tipoMovimiento:"VERIFICACION", estado: estado||b.estado||"", existe:val,
-                        ubicacion:b.ubicacion||"", observaciones:b.observaciones||""});
-    }
-    if(BIENES[b.id]){ BIENES[b.id].existe = val; if(estado) BIENES[b.id].estado = estado; } // reflejar ya, sin esperar la nube
-  }
+  function guardarVerif(b, val, estado){ verificarBien(BIENES[b.id]||b, val, estado ? {estado:estado} : null); }
 
   // SÍ o NO: un solo toque, marca y pasa al siguiente. El estado es opcional.
   window.mrMarcar = function(val){

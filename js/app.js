@@ -19,6 +19,7 @@ const firebaseConfig = {
 firebase.initializeApp(firebaseConfig);
 const db = firebase.firestore();
 try{ db.enablePersistence({synchronizeTabs:true}).catch(function(e){ console.warn("persistence:",e.code); }); }catch(e){}
+if(typeof nubeVigilarCola==="function") nubeVigilarCola(db);
 
 let META = {};
 const METAKEY = "inv_ai_v3_meta";
@@ -27,6 +28,27 @@ function saveMeta(){ try{ localStorage.setItem(METAKEY, JSON.stringify(META)); }
 loadMeta();
 
 /* ================= HELPERS ================= */
+/* Cuenta con la que se inició sesión. El nombre de "¿Quién realiza el inventario?" lo escribe
+   cada quien; la cuenta no se puede inventar, así que se anota también en cada movimiento. */
+function miCuenta(){ const u = firebase.auth().currentUser; return (u && u.email) || ""; }
+/* Lote sin límite de tamaño: Firestore acepta 500 operaciones por lote, así que se parte solo. */
+function loteLargo(){
+  const grupos = []; let n = 450;
+  function poner(m, args){ if(n >= 450){ grupos.push(db.batch()); n = 0; } const g = grupos[grupos.length-1]; g[m].apply(g, args); n++; }
+  return {
+    set: function(){ poner("set", arguments); }, update: function(){ poner("update", arguments); }, delete: function(){ poner("delete", arguments); },
+    commit: function(){ return grupos.reduce(function(p, g){ return p.then(function(){ return g.commit(); }); }, Promise.resolve()); }
+  };
+}
+/* Aviso con un botón (p. ej. "Deshacer"). */
+function toastAccion(msg, etiqueta, fn, ms){
+  const el = document.getElementById("toast");
+  el.innerHTML = '<span>'+esc(msg)+'</span><button type="button" class="toastbtn">'+esc(etiqueta)+'</button>';
+  el.classList.add("show", "conaccion");
+  const cerrar = function(){ el.classList.remove("show", "conaccion"); };
+  el.querySelector("button").onclick = function(){ cerrar(); fn(); };
+  clearTimeout(tt); tt = setTimeout(cerrar, ms||8000);
+}
 function esc(s){ return (s==null?"":String(s)).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); }
 function money(v){ return "Q"+Number(v||0).toLocaleString("es-GT",{minimumFractionDigits:2,maximumFractionDigits:2}); }
 function emptyState(title, sub){
@@ -62,13 +84,15 @@ function categoriaBien(b){
     const m = CATEGORIAS_BIEN.find(function(c){ return c.cod===b.categoriaManual; });
     if(m) return m;
   }
-  const desc = normTexto(b.descripcion);
-  for(let i=0;i<CATEGORIAS_BIEN.length;i++){
-    const c = CATEGORIAS_BIEN[i];
-    if(c.kw.some(function(k){ return desc.indexOf(k)>=0; })) return c;
-  }
-  return { cod:"OTROS", nombre:"Otros / sin clasificar" };
+  // La misma descripción siempre da la misma categoría: se recuerda para no recalcularla en cada dibujo.
+  const llave = b.descripcion||"";
+  if(_catRecuerdo.has(llave)) return _catRecuerdo.get(llave);
+  const desc = normTexto(llave);
+  const c = CATEGORIAS_BIEN.find(function(x){ return x.kw.some(function(k){ return desc.indexOf(k)>=0; }); }) || { cod:"OTROS", nombre:"Otros / sin clasificar" };
+  _catRecuerdo.set(llave, c);
+  return c;
 }
+const _catRecuerdo = new Map();
 function chipCategoria(b){
   const c = categoriaBien(b);
   const cls = {COMPUTO:"c-comp",MOBILIARIO:"c-bod",COMUNICACION:"c-ind",MEDICO:"c-dup",ELECTRO:"c-hz",HERRAMIENTA:"c-old",VEHICULO:"c-rev",OTROS:""}[c.cod]||"";
@@ -101,7 +125,7 @@ function fijarCategoriaManual(id,cod){
   db.collection("bienes").doc(id).update({categoriaManual: cod||""}).then(function(){ closeMenu(); toast("Categoría actualizada ✓"); }).catch(function(){ toast("No se pudo guardar"); });
 }
 let tt=null;
-function toast(m){ const el=document.getElementById("toast"); el.textContent=m; el.classList.add("show");
+function toast(m){ const el=document.getElementById("toast"); el.textContent=m; el.classList.remove("conaccion"); el.classList.add("show");
   clearTimeout(tt); tt=setTimeout(function(){el.classList.remove("show");},2600); }
 function showSheet(){ document.getElementById("overlay").classList.add("show"); document.getElementById("sheet").classList.add("show"); }
 function closeMenu(){ document.getElementById("overlay").classList.remove("show"); document.getElementById("sheet").classList.remove("show"); }
@@ -139,6 +163,7 @@ let curSes = null;
 
 /* ================= ROL DEL USUARIO (editor / lector) ================= */
 let MI_ROL = "editor";
+let MI_REGISTRO = true;   // ¿la cuenta está en la lista de usuarios? (ver Usuarios y permisos)
 function puedeEditar(){ return MI_ROL !== "lector"; }
 function requiereEdicion(){
   if(!puedeEditar()){ toast("Su cuenta es de solo lectura — no puede hacer cambios"); return false; }
@@ -146,6 +171,7 @@ function requiereEdicion(){
 }
 function cargarMiRol(uid){
   return db.collection("usuarios").doc(uid).get().then(function(snap){
+    MI_REGISTRO = snap.exists;
     MI_ROL = (snap.exists && snap.data().rol) ? snap.data().rol : "editor";
   }).catch(function(){ MI_ROL = "editor"; }).then(function(){ aplicarModoSoloLectura(); });
 }
@@ -205,16 +231,15 @@ function cerrarSesion(){
   firebase.auth().signOut();
 }
 
-function arrancar(){
-  db.collection("bienes").limit(1).get().then(function(snap){
-    if(snap.empty){
-      const mt=document.getElementById("migtxt");
-      if(mt) mt.textContent="No hay bienes registrados todavía en la base de datos.";
-    }
-    iniciarListeners();
-  }).catch(function(e){
-    const mt=document.getElementById("migtxt"); if(mt) mt.textContent="Error al conectar con la base de datos: "+e.message;
-  });
+/* Antes se preguntaba primero a la nube si había bienes y hasta después se escuchaba: con mala señal
+   eran varios segundos de espera. Escuchar directo muestra de inmediato lo guardado en el teléfono. */
+function arrancar(){ iniciarListeners(); }
+function falloConexion(e){
+  setSync("off","Error de sincronización");
+  if(firstSyncDone) return;
+  const mt = document.getElementById("migtxt"); if(!mt) return;
+  if(e && e.code==="permission-denied") mt.innerHTML = 'Su cuenta todavía no tiene acceso a este inventario.<br><small>Pida al encargado que la registre en «Usuarios y permisos».</small><br><button class="act o" style="margin-top:14px" onclick="firebase.auth().signOut()">Entrar con otra cuenta</button>';
+  else mt.textContent = "Error al conectar con la base de datos: "+((e&&e.message)||e);
 }
 
 /* ================= LISTENERS EN VIVO ================= */
@@ -267,7 +292,7 @@ function iniciarListeners(){
     });
     ready.t = true; afterFirstSync();
     if(firstSyncDone) renderPronto();
-  }, function(e){ setSync("off","Error de sincronización"); }));
+  }, falloConexion));
 
   _unsubs.push(db.collection("bienes").onSnapshot(function(snap){
     const cambios = snap.docChanges();
@@ -278,6 +303,7 @@ function iniciarListeners(){
       if(reg.bajaAutorizada){ BAJAS[did] = reg; delete BIENES[did]; }
       else { BIENES[did] = reg; delete BAJAS[did]; }
     });
+    soltarIndice();
     ready.b = true; afterFirstSync();
     if(firstSyncDone){
       refreshProgress();
@@ -289,7 +315,7 @@ function iniciarListeners(){
       ids.forEach(function(i){ _pintadosLocal.delete(i); });
       if(!todosLocales) renderPronto();
     }
-  }, function(e){ setSync("off","Error de sincronización"); }));
+  }, falloConexion));
 
   _unsubs.push(db.collection("hallazgos").onSnapshot(function(snap){
     snap.docChanges().forEach(function(ch){
@@ -305,13 +331,15 @@ function afterFirstSync(){
   if(ready.t && ready.b){
     firstSyncDone = true;
     const ov=document.getElementById("migoverlay"); if(ov) ov.style.display="none";
-    setSync("on","Sincronizado");
+    setSync("on","Todo guardado"); if(typeof nubePintar==="function") nubePintar();
+    sesRecuperarBorrador();
+    setTimeout(function(){ if(typeof enviosRescatar==="function") enviosRescatar(); }, 3000);
     refreshProgress(); goHome();
     if(!META.by){ setTimeout(openMenu,500); }
+    else setTimeout(function(){ if(mode.view==="home" && !document.getElementById("sheet").classList.contains("show")) inicioNovedades(); }, 900);
   }
 }
-window.addEventListener("online", function(){ setSync("on","Sincronizado"); });
-window.addEventListener("offline", function(){ setSync("off","Sin conexión — se guarda y sincroniza al volver"); });
+/* El estado (Todo guardado / Guardando… / Sin conexión · N por subir) lo pinta js/nube.js. */
 
 /* ================= PROGRESO ================= */
 function totalDone(){ let n=0; for(const k in BIENES){ if(BIENES[k].existe) n++; } return n; }
@@ -327,10 +355,22 @@ function tarjetasActivas(){
   return Object.values(TARJETAS).filter(function(t){return t.activa!==false;})
     .sort(function(a,b){ return (a.responsable||"").localeCompare(b.responsable||""); });
 }
-function bienesDe(tarjetaId){ return Object.values(BIENES).filter(function(b){ return b.tarjetaId===tarjetaId; }); }
+/* Bienes de una tarjeta. El inicio lo pregunta cientos de veces por dibujo (por cada responsable,
+   y otra vez al ordenar), y cada pregunta recorría los 800+ bienes. Se arma un índice una vez y se
+   reutiliza dentro del mismo turno; al terminar el turno se suelta, así nunca queda viejo. */
+let _porTarjeta = null;
+function soltarIndice(){ _porTarjeta = null; }
+function bienesDe(tarjetaId){
+  if(!_porTarjeta){
+    _porTarjeta = new Map();
+    for(const k in BIENES){ const b = BIENES[k]; const l = _porTarjeta.get(b.tarjetaId); if(l) l.push(b); else _porTarjeta.set(b.tarjetaId, [b]); }
+    queueMicrotask(soltarIndice);
+  }
+  return (_porTarjeta.get(tarjetaId)||[]).slice();
+}
 function doneCount(list){ return list.filter(function(b){return b.existe;}).length; }
 
-/* ================= PANEL DE MÉTRICAS (inicio) ================= */
+/* ================= TOTALES DEL INVENTARIO ================= */
 function statsGlobales(){
   const lista = Object.values(BIENES);
   const total = lista.length;
@@ -347,27 +387,6 @@ function statsGlobales(){
     as400Ok: as400Ok, as400Pend: tarjs.length - as400Ok,
     as400Pct: tarjs.length ? Math.round(as400Ok/tarjs.length*100) : 0 };
 }
-function renderPanelMetricas(){
-  const s = statsGlobales();
-  function kpi(cls, ic, num, lbl, sub, click){
-    return '<div class="kpicard '+cls+'"'+(click?(' onclick="'+click+'"'):'')+'>'
-      +'<div class="kpitop"><span class="kpiic">'+icon(ic,15)+'</span><span class="kpilbl">'+lbl+'</span>'+(click?'<span class="kpichev">›</span>':'')+'</div>'
-      +'<div class="kpinum">'+num+'</div><div class="kpisub">'+sub+'</div></div>';
-  }
-  return '<div class="kpigrid">'
-    + kpi('static kpi-avance','clipboardCheck', s.pct+'%', 'Avance', s.done+' / '+s.total+' bienes','')
-    + kpi('kpi-disc','alertTriangle', s.disc, 'Discrepancias', 'Bienes marcados NO','abrirDiscrepancias()')
-    + kpi('kpi-pend','logOut', s.pendCount, 'Pendientes', (s.pendViejos?s.pendViejos+' con '+UMBRAL_DIAS_PENDIENTE+'+ días':'Sin atrasos'),'openPendientes()')
-    + kpi('static kpi-valor','barChart', money(s.valorTotal), 'Valor total', s.tarjetas+' responsable(s)','')
-    + '</div>'
-    + (s.tarjetas ? ('<div class="as400bar" onclick="abrirPendientesAS400()">'
-        + '<div class="as400bartop"><b>Carga al AS-400</b><span>'+s.as400Ok+' de '+s.tarjetas+' tarjetas · '+s.as400Pct+'%</span></div>'
-        + '<div class="locbarwrap"><div class="locbar" style="width:'+s.as400Pct+'%"></div></div>'
-        + '<div class="as400barsub">'+(s.as400Pend
-            ? (s.as400Pend+' tarjeta'+(s.as400Pend===1?'':'s')+' pendiente'+(s.as400Pend===1?'':'s')+' de cargar — toque para verlas')
-            : 'Todas las tarjetas están cargadas al AS-400')+'</div>'
-      +'</div>') : '');
-}
 /* ================= FILTROS DE BÚSQUEDA ================= */
 let searchFiltros = { ubic:"", estado:"", categoria:"", as400:"", pend:"", oficial:"" };
 let mostrarFiltros = false;
@@ -376,9 +395,10 @@ let oficioModo = false;
 let oficioSel = new Set();
 /* Para qué se están seleccionando bienes en la búsqueda: "oficio" (egreso) o "baja" (baja autorizada). */
 let selProposito = "oficio";
-/* Elegir en la ficha de un responsable cuáles de sus bienes se desasignan (id de la tarjeta, o null). */
-let desasigModo = null;
-let desasigSel = new Set();
+/* Elegir varios bienes de una lista para moverlos o desasignarlos: id de la tarjeta abierta,
+   "PEND" en la pantalla de pendientes de asignar, o null si no se está eligiendo. */
+let eligeModo = null;
+let eligeSel = new Set();
 function filtrosActivos(){ return !!(searchFiltros.ubic || searchFiltros.estado || searchFiltros.categoria || searchFiltros.as400 || searchFiltros.pend || searchFiltros.oficial); }
 function resetFiltrosBusqueda(){ searchFiltros={ubic:"",estado:"",categoria:"",as400:"",pend:"",oficial:""}; mostrarFiltros=false; }
 function toggleFiltrosBusqueda(){ mostrarFiltros=!mostrarFiltros; render(); }
@@ -415,7 +435,13 @@ function _numTarjeta(s){
   const t = String(s==null?"":s).replace(/\s/g,"").toUpperCase();
   return /^\d+$/.test(t) ? t.replace(/^0+(?=\d)/,"") : t;
 }
-function normNombre(s){ return normTexto(s).replace(/[^A-Z0-9 ]/g," ").replace(/\s+/g," ").trim(); }
+const _nomRecuerdo = new Map();   // los mismos nombres se comparan cientos de veces por dibujo
+function normNombre(s){
+  s = s||"";
+  let n = _nomRecuerdo.get(s);
+  if(n===undefined){ n = normTexto(s).replace(/[^A-Z0-9 ]/g," ").replace(/\s+/g," ").trim(); if(_nomRecuerdo.size>4000) _nomRecuerdo.clear(); _nomRecuerdo.set(s,n); }
+  return n;
+}
 /* true = lo tiene la misma persona de la tarjeta oficial; false = lo tiene otra persona;
    null = no hay dato oficial o la auditoría todavía no lo asigna a nadie. */
 function mismoPoseedor(b){
@@ -493,76 +519,7 @@ function render(){
   if(mode.view==="hall") return renderHall(v);
   if(mode.view==="ses") return renderSession(v);
   if(mode.view==="pend") return renderPendientes(v);
-  // Las tarjetas que se quedaron sin bienes (todo reasignado, p. ej. al pasar a una provisional
-  // o al cambiar de tarjeta) desaparecen de la lista: ya no hay nada que revisar en ellas.
-  const tarjs = tarjetasActivas().filter(function(t){ return bienesDe(t.id).length > 0; });
-  /* Con muchas tarjetas ya terminadas, verlas todas juntas estorba. Se separan en dos
-     apartados: lo que falta y lo ya completo. Es solo una forma de mostrar: no cambia
-     ni borra ningún dato. */
-  const pendientesT = [], completasT = [];
-  tarjs.forEach(function(t){
-    const l = bienesDe(t.id);
-    (doneCount(l) < l.length ? pendientesT : completasT).push(t);
-  });
-  pendientesT.sort(function(a,b){
-    const la=bienesDe(a.id), lb=bienesDe(b.id);
-    return (lb.length-doneCount(lb)) - (la.length-doneCount(la));   // más pendientes primero
-  });
-  const bienesPorVerificar = Object.values(BIENES).filter(function(b){ return b.tarjetaId && !b.existe; });
-
-  let h = renderPanelMetricas();
-  h+='<div class="hzrow" onclick="openHall()"><span class="ic">'+icon('camera',22)+'</span>'
-    +'<div style="flex:1"><b>Hallazgos: bienes encontrados sin tarjeta</b><small>Toque Hallazgo para anotar uno</small></div>'
-    +'<div style="color:#C99B62;font-size:20px">›</div></div>';
-
-  h+='<div class="filters homefilters">'
-    +'<div class="fp '+(homeTab==="pend"?"on":"")+'" onclick="setHomeTab(\'pend\')">Pendientes ('+pendientesT.length+')</div>'
-    +'<div class="fp '+(homeTab==="ok"?"on":"")+'" onclick="setHomeTab(\'ok\')">Completas ('+completasT.length+')</div>'
-    +'<div class="fp fp-baja '+(homeTab==="bajas"?"on":"")+'" onclick="setHomeTab(\'bajas\')">De baja ('+Object.keys(BAJAS).length+')</div>'
-    +'</div>';
-
-  function filaTarjeta(t){
-    const list = bienesDe(t.id); const d=doneCount(list); const n=list.length; const p=n?Math.round(d/n*100):0;
-    const faltan = n-d;
-    return '<div class="prow" onclick="openPerson(\''+t.id+'\')">'
-      +'<div class="ring" style="--p:'+p+'"><span class="ringtxt">'+d+'/'+n+'</span></div>'
-      +'<div class="pinfo"><div class="pname">'+esc(t.responsable||"(sin nombre)")+'</div>'
-      +'<div class="pmeta">Tarjeta '+(t.numero?esc(t.numero):(t.provisional?"provisional":"(pendiente)"))+' '+chipTipo(t.tipo)
-      +(t.correo?' <span class="pill-mail">✉️</span>':'')
-      +(t.as400Actualizado?' <span class="chip c-as400">'+icon('check',10,'margin-right:2px')+'AS-400</span>':'')
-      +(faltan?' <span class="chip c-falta">faltan '+faltan+'</span>':'')+'</div></div>'
-      +'<div style="color:var(--chev);font-size:20px">›</div></div>';
-  }
-
-  if(homeTab==="bajas"){
-    h += renderListaBajas();
-  } else if(homeTab==="pend"){
-    if(!pendientesT.length){
-      h+=emptyState("¡Todo verificado!","No queda ningún bien pendiente en las tarjetas activas.");
-    } else {
-      h+='<div class="hint"><b>'+bienesPorVerificar.length+' bien'+(bienesPorVerificar.length===1?'':'es')+'</b> por verificar en '
-        +pendientesT.length+' responsable'+(pendientesT.length===1?'':'s')+'.</div>';
-      // Desglose por tipo de bien: al tocar uno se abren esos pendientes listos para verificar.
-      const porCat={};
-      bienesPorVerificar.forEach(function(b){ const c=categoriaBien(b); porCat[c.cod]=porCat[c.cod]||{n:0,nombre:c.nombre}; porCat[c.cod].n++; });
-      const cats=Object.keys(porCat).sort(function(a,b){ return porCat[b].n-porCat[a].n; });
-      if(cats.length>1){
-        h+='<div class="catgrid">'+cats.map(function(cod){
-          return '<div class="catchip" onclick="verPendientesCategoria(\''+cod+'\')">'
-            +'<b>'+porCat[cod].n+'</b><span>'+esc(porCat[cod].nombre)+'</span></div>';
-        }).join("")+'</div>';
-      }
-      h+=pendientesT.map(filaTarjeta).join("");
-    }
-  } else {
-    if(!completasT.length){
-      h+=emptyState("Aún no hay tarjetas completas","Aparecerán aquí cuando verifique todos los bienes de un responsable.");
-    } else {
-      h+='<div class="hint">'+completasT.length+' responsable'+(completasT.length===1?'':'s')+' con todos sus bienes verificados.</div>';
-      h+=completasT.map(filaTarjeta).join("");
-    }
-  }
-  v.innerHTML=h;
+  return renderInicio(v);   // js/inicio.js
 }
 /* Apartado activo del inicio: "pend" (lo que falta) u "ok" (ya completas). */
 let homeTab = "pend";
@@ -583,7 +540,7 @@ function chipPendienteViejo(b){
   if(dias===null || dias<UMBRAL_DIAS_PENDIENTE) return "";
   return '<span class="chip c-old">'+icon('clock',10,'margin-right:2px')+dias+' días sin asignar</span>';
 }
-function openPendientes(){ mode={view:"pend",tarjetaId:null,filter:"todos",q:""}; resetFiltrosBusqueda(); document.getElementById("search").value=""; render(); window.scrollTo(0,0); }
+function openPendientes(){ eligeModo=null; eligeSel.clear(); mode={view:"pend",tarjetaId:null,filter:"todos",q:""}; resetFiltrosBusqueda(); document.getElementById("search").value=""; render(); window.scrollTo(0,0); }
 function renderPendientes(v){
   const pend = bienesPendientes().sort(function(a,b){
     const da=diasPendiente(a), db2=diasPendiente(b);
@@ -593,17 +550,22 @@ function renderPendientes(v){
     return (a.codigo||"").localeCompare(b.codigo||"");
   });
   const viejos = pend.filter(function(b){ return chipPendienteViejo(b); }).length;
-  let h='<button class="backbtn" onclick="goHome()">‹ Responsables</button>';
+  let h='<button class="backbtn" onclick="goHome()">‹ Inicio</button>';
   h+='<div style="margin:6px 2px 8px"><div style="font-size:18px;font-weight:800;color:var(--titulo)">'+icon('package',17,'margin-right:6px')+'Bienes pendientes de asignar</div>'
-    +'<div style="font-size:12.5px;color:var(--gris2);margin-top:2px">Bienes ya ingresados al sistema (por ejemplo, importados de Excel) que todavía no tienen responsable. Asígnelos con 🧍 Nueva toma cuando visite a la persona.</div></div>';
+    +'<div style="font-size:12.5px;color:var(--gris2);margin-top:2px">Bienes ya ingresados al sistema (por ejemplo, importados de Excel) que todavía no tienen responsable. Toque <b>Asignar a una persona</b> en cada uno, o elija varios a la vez.</div></div>';
   if(pend.length===0){ h+=emptyState('No hay bienes pendientes de asignar'); v.innerHTML=h; return; }
   if(viejos>0){ h+='<div class="warnbox">'+icon('alertTriangle',13,'margin-right:4px')+viejos+' bien(es) llevan '+UMBRAL_DIAS_PENDIENTE+' días o más sin asignar.</div>'; }
-  h += pend.map(function(b){ return itemCard(b, false, chipPendienteViejo(b)); }).join("");
-  v.innerHTML=h; loadThumbs();
+  if(eligeModo && eligeModo!=="PEND"){ eligeModo=null; eligeSel.clear(); }
+  const eligiendo = eligeModo==="PEND" && puedeEditar();
+  if(eligiendo) h += '<div class="desasigaviso">'+icon('check',15)+'<div><b>Marque los bienes</b> que van con la misma persona y toque <b>Asignar a…</b></div></div>';
+  else if(puedeEditar() && pend.length>1) h += '<button class="act q" style="margin-bottom:12px" onclick="elegirBienes(\'PEND\')">'+icon('check',15,'margin-right:6px')+'Asignar varios a una misma persona</button>';
+  if(eligiendo) h += pend.map(function(b){ return itemCard(b, false, chipPendienteViejo(b), selBienes()); }).join("") + barraElegir(pend.length);
+  else h += tandaHtml(pend, function(b){ return itemCard(b, false, chipPendienteViejo(b)); }, "pend");
+  v.innerHTML=h; loadThumbs(); vigilarTandas();
 }
 function openPerson(id){
   if(mode.view==="home") _scrollInicio = window.scrollY || 0;
-  desasigModo=null; desasigSel.clear();
+  eligeModo=null; eligeSel.clear();
   mode={view:"person",tarjetaId:id,filter:"todos",q:""}; resetFiltrosBusqueda(); document.getElementById("search").value=""; render(); window.scrollTo(0,0); }
 /* ================= CONTROL "ACTUALIZADO EN AS-400" (por tarjeta) =================
    Marca que la tarjeta completa del responsable ya se cargó al sistema AS-400.
@@ -669,15 +631,15 @@ function marcarAS400(tarjetaId, valor){
 function renderPerson(v){
   const t = TARJETAS[mode.tarjetaId];
   if(!t){ goHome(); return; }
-  if(desasigModo && desasigModo!==t.id){ desasigModo=null; desasigSel.clear(); }
-  const eligiendo = desasigModo===t.id && puedeEditar();
+  if(eligeModo && eligeModo!==t.id){ eligeModo=null; eligeSel.clear(); }
+  const eligiendo = eligeModo===t.id && puedeEditar();
   const list = bienesDe(t.id);
   const d = doneCount(list), n=list.length;
   let show=list;
   if(mode.filter==="pend") show=list.filter(function(b){return !b.existe;});
   if(mode.filter==="list") show=list.filter(function(b){return b.existe;});
   show = show.slice().sort(function(a,b){return (a.codigo||"").localeCompare(b.codigo||"");});
-  let h='<button class="backbtn" onclick="goHome()">‹ Responsables</button>';
+  let h='<button class="backbtn" onclick="goHome()">‹ Inicio</button>';
   const esProvisional = t.provisional || !t.numero;
   h+='<div style="margin:6px 2px 2px"><div style="font-size:18px;font-weight:800;color:var(--ink)">'+esc(t.responsable||"(sin nombre)")+'</div>'
     +'<div style="font-size:12.5px;color:var(--gris2);margin-top:2px">Tarjeta '+esc(t.numero||"(pendiente)")+' · '+esc(t.puesto||"")+' '+chipTipo(t.tipo)+(esProvisional?' <span class="chip c-dup">PROVISIONAL</span>':'')+'</div>'
@@ -700,21 +662,18 @@ function renderPerson(v){
     h+='<button class="act p" style="margin-bottom:12px" onclick="abrirModoRapido(\''+t.id+'\')">'+icon('zap',16,'margin-right:7px')+'Modo rápido — verificar '+(n-d)+' pendiente'+((n-d)===1?'':'s')+'</button>';
   }
   if(eligiendo){
-    h+='<div class="desasigaviso">'+icon('logOut',15)+'<div><b>Marque los bienes que ya no tiene '+esc(t.responsable||"esta persona")+'</b> (cambio de ubicación o de responsable) y toque <b>Desasignar</b> abajo. Pasan a <b>Bienes pendientes de asignar</b> para asignarlos con Nueva toma.</div></div>';
+    h+='<div class="desasigaviso">'+icon('check',15)+'<div><b>Marque los bienes</b> y elija abajo si pasan a otra persona o si quedan sin asignar.</div></div>';
   } else if(puedeEditar() && n>0){
-    h+='<button class="act o" style="margin-bottom:12px;color:var(--naranja)" onclick="desasignarOpciones(\''+t.id+'\')">'+icon('refreshCw',15,'margin-right:6px')+'Desasignar bienes (elegir cuáles o todos)</button>';
+    h+='<div class="acc2">'
+      +'<button class="act q" onclick="abrirEscaner({tarjetaId:\''+t.id+'\'})">'+icon('scan',16,'margin-right:7px')+'Verificar escaneando</button>'
+      +'<button class="act q" onclick="elegirBienes(\''+t.id+'\')">'+icon('swap',16,'margin-right:7px')+'Mover o desasignar</button></div>';
   }
   if(show.length===0){ h+=emptyState('No hay bienes en este filtro'); v.innerHTML=h; loadThumbs(); return; }
   if(mode.filter!=="list" && (n-d)>1 && !eligiendo){
     h+='<button class="act o" style="margin-bottom:12px" onclick="marcarPendientesNo(\''+t.id+'\')">'+icon('x',15,'margin-right:6px')+'Ninguno de los pendientes está aquí (marcar todos NO)</button>';
   }
-  const selDesasig = eligiendo ? { sel:desasigSel, fn:"desasigToggle", txt:"Desasignar este bien" } : null;
-  h += show.map(function(b){ return itemCard(b, false, "", selDesasig); }).join("");
-  if(eligiendo){
-    h += '<div class="ofbar"><span class="ofbar-n" id="desasigcount">'+desasigSel.size+' seleccionado(s)</span>'
-      + '<span class="moretog" onclick="desasigCancelar()">Cancelar</span>'
-      + '<button class="ofbar-go desasig" onclick="desasigAplicar()">'+icon('logOut',15,'margin-right:6px')+'Desasignar</button></div>';
-  }
+  h += show.map(function(b){ return itemCard(b, false, "", eligiendo ? selBienes() : null); }).join("");
+  if(eligiendo) h += barraElegir(show.length);
   v.innerHTML=h; loadThumbs();
 }
 function marcarPendientesNo(tarjetaId){
@@ -722,14 +681,14 @@ function marcarPendientesNo(tarjetaId){
   const pend = bienesDe(tarjetaId).filter(function(b){ return !b.existe; });
   if(pend.length===0) return;
   if(!confirm("¿Marcar los "+pend.length+" bienes pendientes de esta tarjeta como NO (no están aquí)?")) return;
-  const batch = db.batch();
+  const batch = loteLargo();
   pend.forEach(function(b){
     batch.update(db.collection("bienes").doc(b.id), {existe:"NO", fechaVerificacion: today(), verificadoPor: META.by||"", actualizado: firebase.firestore.FieldValue.serverTimestamp()});
     const movRef = db.collection("movimientos").doc();
     batch.set(movRef, { codigo:b.codigo, tipoMovimiento:"VERIFICACION", tarjetaAnteriorNumero:"", responsableAnterior:"",
       tarjetaNuevaNumero:b.tarjetaNumero||"", responsableNuevo:b.responsable||"", existe:"NO", estado:b.estado||"",
       ubicacion:b.ubicacion||"", observaciones:"Marcado en lote: no se encontró en esta tarjeta",
-      fecha: firebase.firestore.FieldValue.serverTimestamp(), fechaTxt: today(), capturadoPor: META.by||"" });
+      fecha: firebase.firestore.FieldValue.serverTimestamp(), fechaTxt: today(), capturadoPor: META.by||"", cuenta: miCuenta() });
   });
   batch.commit().then(function(){ toast(pend.length+" bienes marcados como NO ✓"); }).catch(function(){ toast("No se pudo guardar"); });
 }
@@ -742,111 +701,101 @@ function borrarTarjetaDefinitiva(id){
     .then(function(){ toast("Responsable eliminado ✓"); goHome(); })
     .catch(function(){ toast("Error al eliminar"); });
 }
-/* ================= DESASIGNAR BIENES DE UNA TARJETA =================
-   Los bienes desasignados pasan a "pendientes de asignar" (tarjetaId:null) conservando de
-   dónde salieron (tarjetaAnteriorNumero/responsableAnterior) y dejando un movimiento por bien.
-   Sirve para liberar TODOS (preparar una nueva provisión: las tarjetas provisionales dejan de
-   servir cuando la gente se mueve) o solo los que se elijan (cambios de ubicación o de
-   responsable). No elimina nada de la colección de bienes; solo los libera. */
-function desasignarOpciones(id){
+/* ================= ELEGIR VARIOS BIENES: MOVER O DESASIGNAR =================
+   Una sola selección para las dos cosas que pasan cuando la gente cambia de lugar: los bienes
+   van con otra persona (js/mover.js) o quedan libres en "pendientes de asignar". No se elimina
+   nada: cada bien conserva de dónde salió y deja su movimiento en el historial. */
+function selBienes(){ return { sel:eligeSel, fn:"eligeToggle", txt:"Elegir este bien" }; }
+function elegirBienes(donde){
   if(!requiereEdicion()) return;
-  const t = TARJETAS[id]; if(!t) return;
-  const n = bienesDe(id).length;
-  if(!n){ toast("Esta tarjeta no tiene bienes asignados"); return; }
-  document.getElementById("sheet").innerHTML =
-    '<div class="grip"></div><h3>'+icon('refreshCw',18,'margin-right:6px;vertical-align:-3px')+'Desasignar bienes</h3>'
-    +'<div class="hint" style="margin-top:-8px">De '+esc(t.responsable||"esta persona")+' · '+n+' bien'+(n===1?'':'es')+'. Pasan a <b>Bienes pendientes de asignar</b> y queda el registro de dónde salió cada uno. No se borra ningún dato.</div>'
-    +'<div class="mitem" onclick="desasigIniciar(\''+id+'\')"><span class="ic">'+icon('check',20)+'</span><div><b>Elegir cuáles</b><small>Marque en la lista los que cambiaron de ubicación o de responsable</small></div></div>'
-    +'<div class="mitem" onclick="closeMenu(); desasignarTodosDeTarjeta(\''+id+'\')"><span class="ic">'+icon('logOut',20)+'</span><div><b>Todos los '+n+' bien'+(n===1?'':'es')+'</b><small>Liberar la tarjeta completa para una nueva provisión</small></div></div>'
-    +'<button class="act o" onclick="closeMenu()">Cancelar</button>';
-  showSheet();
-}
-function desasigIniciar(id){
-  closeMenu();
-  if(!requiereEdicion()) return;
-  desasigModo = id; desasigSel.clear();
+  eligeModo = donde; eligeSel.clear();
   mode.filter = "todos";
   render(); window.scrollTo(0,0);
 }
-function desasigToggle(id, checked){
-  if(checked) desasigSel.add(id); else desasigSel.delete(id);
+function barraElegir(n){
+  const pend = eligeModo==="PEND";
+  return '<div class="ofbar elige"><span class="ofbar-n" id="eligecount">'+eligeSel.size+' de '+n+'</span>'
+    + '<span class="moretog" onclick="eligeTodos()">Todos</span><span class="moretog" onclick="eligeCancelar()">Cancelar</span>'
+    + '<span class="ofbar-acc">'
+      + (pend ? '' : '<button class="ofbar-go desasig" onclick="desasigAplicar()">Desasignar</button>')
+      + '<button class="ofbar-go" onclick="moverElegidos()">'+(pend?'Asignar a…':'Mover a…')+'</button></span></div>';
+}
+function eligeContar(){
+  const c = document.getElementById("eligecount");
+  if(c) c.textContent = eligeSel.size+" de "+document.querySelectorAll("#view .ofcheck input").length;
+}
+function eligeToggle(id, checked){
+  if(checked) eligeSel.add(id); else eligeSel.delete(id);
   const card = document.getElementById("it_"+id);
   if(card) card.classList.toggle("ofsel", checked);
-  const c = document.getElementById("desasigcount");
-  if(c) c.textContent = desasigSel.size+" seleccionado(s)";
+  eligeContar();
 }
-function desasigCancelar(){ desasigModo=null; desasigSel.clear(); render(); }
+function eligeTodos(){
+  const cajas = Array.from(document.querySelectorAll("#view .ofcheck input"));
+  const marcar = !cajas.every(function(c){ return c.checked; });   // si ya están todos, los quita
+  cajas.forEach(function(c){ if(c.checked!==marcar) c.click(); });
+}
+function eligeCancelar(){ eligeModo=null; eligeSel.clear(); render(); }
+/* Los elegidos que siguen donde estaban (otra persona pudo moverlos mientras tanto). */
+function eligeVigentes(){
+  return Array.from(eligeSel).map(function(id){ return BIENES[id]; })
+    .filter(function(b){ return b && (eligeModo==="PEND" ? !b.tarjetaId : b.tarjetaId===eligeModo); });
+}
+function moverElegidos(){
+  const ids = eligeVigentes().map(function(b){ return b.id; });
+  if(!ids.length){ toast("Marque al menos un bien"); return; }
+  moverBienes(ids);
+}
 function desasigAplicar(){
   if(!requiereEdicion()) return;
-  const t = TARJETAS[desasigModo]; if(!t){ desasigCancelar(); return; }
-  // Solo los que siguen en esta tarjeta (otra persona pudo moverlos mientras tanto).
-  const items = Array.from(desasigSel).map(function(id){ return BIENES[id]; })
-    .filter(function(b){ return b && b.tarjetaId===t.id; });
+  const t = TARJETAS[eligeModo]; if(!t){ eligeCancelar(); return; }
+  const items = eligeVigentes();
   if(!items.length){ toast("Marque al menos un bien para desasignar"); return; }
   const quien = t.responsable || "esta persona";
+  const plural = items.length===1 ? '' : 'es';
   const lista = items.slice(0,8).map(function(b){ return "• "+b.codigo+" "+(b.descripcion||"").slice(0,40); }).join("\n")
     + (items.length>8 ? "\n… y "+(items.length-8)+" más" : "");
-  if(!confirm('¿Desasignar '+items.length+' bien'+(items.length===1?'':'es')+' de '+quien+'?\n\n'+lista+'\n\n'
-    +'Pasarán a "Bienes pendientes de asignar". Al asignarlos con Nueva toma quedan verificados con la nueva persona. NO se borra ningún dato.')) return;
-  desasignarBienes(t, items, "").then(function(ok){
+  if(!confirm('¿Desasignar '+items.length+' bien'+plural+' de '+quien+'?\n\n'+lista+'\n\n'
+    +'Quedarán en "Bienes pendientes de asignar". NO se borra ningún dato.')) return;
+  const seVacia = items.length===bienesDe(t.id).length;
+  desasignarBienes(t, items, seVacia ? "Liberado en lote para nueva provisión" : "").then(function(ok){
     if(!ok) return;
-    desasigModo=null; desasigSel.clear();
-    toast(items.length+' bien'+(items.length===1?'':'es')+' desasignado'+(items.length===1?'':'s')+' ✓ — en pendientes de asignar');
+    eligeModo=null; eligeSel.clear();
+    toast(items.length+' bien'+plural+' en pendientes de asignar ✓');
+    ofrecerBorrarProvisional(t, seVacia);
     render();
   });
 }
-function desasignarTodosDeTarjeta(id){
-  if(!requiereEdicion()) return;
-  const t = TARJETAS[id]; if(!t) return;
-  const items = bienesDe(id);
-  if(!items.length){ toast("Esta tarjeta no tiene bienes asignados"); return; }
-  const quien = t.responsable || "esta persona";
-  if(!confirm('¿Desasignar los '+items.length+' bien'+(items.length===1?'':'es')+' de '+quien+'?\n\n'
-    +'Pasarán a "Bienes pendientes de asignar" para una nueva provisión. Queda registro de dónde salió cada uno. NO se borra ningún dato.')) return;
-  desasignarBienes(t, items, "Liberado en lote para nueva provisión").then(function(ok){
-    if(!ok) return;
-    toast(items.length+' bien'+(items.length===1?'':'es')+' liberado'+(items.length===1?'':'s')+' ✓ — en pendientes de asignar');
-    // Tarjeta ya vacía: si es provisional, ofrecer borrarla para dejar limpia la lista.
-    const esProvisional = t.provisional || !t.numero;
-    if(esProvisional && confirm('Los bienes quedaron libres. ¿Borrar también la tarjeta provisional vacía de '+quien+'?')){
-      db.collection("tarjetas").doc(id).delete()
-        .then(function(){ toast("Tarjeta provisional eliminada ✓"); goHome(); })
-        .catch(function(){ render(); });
-    } else {
-      render();
-    }
-  });
+/* Una tarjeta provisional que se quedó sin bienes ya no sirve: se ofrece borrarla. */
+function ofrecerBorrarProvisional(t, vacia){
+  if(!vacia || !(t.provisional || !t.numero)) return;
+  if(!confirm('La tarjeta provisional de '+(t.responsable||"esta persona")+' quedó vacía. ¿Borrarla?')) return;
+  db.collection("tarjetas").doc(t.id).delete().then(function(){ toast("Tarjeta provisional eliminada ✓"); if(mode.tarjetaId===t.id) goHome(); }).catch(function(){});
 }
 /* Escribe la desasignación. obsLote: observación fija del movimiento; vacía = según cada bien.
    Devuelve una promesa con true si se guardó. */
 function desasignarBienes(t, items, obsLote){
   const tarjetaAnteriorNumero = t.numero||"", responsableAnterior = t.responsable||"";
-  // Lotes de 200 bienes (cada bien son 2 operaciones: actualizar + movimiento) para no pasar el límite de 500.
-  const lotes = [];
-  for(let i=0;i<items.length;i+=200) lotes.push(items.slice(i,i+200));
   const sello = firebase.firestore.FieldValue.serverTimestamp();
-  return Promise.all(lotes.map(function(grupo){
-    const batch = db.batch();
-    grupo.forEach(function(b){
-      batch.update(db.collection("bienes").doc(b.id), {
-        tarjetaId: null, tarjetaNumero: "", responsable: "", existe: "",
-        tarjetaAnteriorNumero: b.tarjetaNumero||tarjetaAnteriorNumero,
-        responsableAnterior: b.responsable||responsableAnterior,
-        actualizado: sello
-      });
-      const movRef = db.collection("movimientos").doc();
-      batch.set(movRef, {
-        codigo: b.codigo, tipoMovimiento: "DESASIGNADO",
-        tarjetaAnteriorNumero: b.tarjetaNumero||tarjetaAnteriorNumero,
-        responsableAnterior: b.responsable||responsableAnterior,
-        tarjetaNuevaNumero: "", responsableNuevo: "",
-        estado: b.estado||"", ubicacion: b.ubicacion||"",
-        observaciones: obsLote || motivoDesasignar(b, "Ya no lo tenía físicamente"),
-        fecha: sello, fechaTxt: today(), capturadoPor: META.by||""
-      });
+  const lote = loteLargo();
+  items.forEach(function(b){
+    lote.update(db.collection("bienes").doc(b.id), {
+      tarjetaId: null, tarjetaNumero: "", responsable: "", existe: "",
+      tarjetaAnteriorNumero: b.tarjetaNumero||tarjetaAnteriorNumero,
+      responsableAnterior: b.responsable||responsableAnterior,
+      actualizado: sello
     });
-    return batch.commit();
-  })).then(function(){ return true; })
+    lote.set(db.collection("movimientos").doc(), {
+      codigo: b.codigo, tipoMovimiento: "DESASIGNADO",
+      tarjetaAnteriorNumero: b.tarjetaNumero||tarjetaAnteriorNumero,
+      responsableAnterior: b.responsable||responsableAnterior,
+      tarjetaNuevaNumero: "", responsableNuevo: "",
+      estado: b.estado||"", ubicacion: b.ubicacion||"",
+      observaciones: obsLote || motivoDesasignar(b, "Ya no lo tenía físicamente"),
+      fecha: sello, fechaTxt: today(), capturadoPor: META.by||"", cuenta: miCuenta()
+    });
+  });
+  return lote.commit().then(function(){ return true; })
     .catch(function(){ toast("No se pudo completar (revise conexión)"); return false; });
 }
 function setFilter(f){ mode.filter=f; render(); }
@@ -1041,7 +990,7 @@ function itemCard(b, showOwner, extraChip, selUI){
   const descField = (b.esNuevo && !soloLectura)
     ? '<input type="text" value="'+esc(b.descripcion||"")+'" onchange="markCampo(\''+id+'\',\'descripcion\',this.value)" placeholder="Descripción del bien" style="width:100%;padding:9px 11px;border:1.4px solid #E2E6EC;border-radius:9px;font-size:14px;margin:4px 0 2px">'
     : '<div class="desc">'+esc(b.descripcion||"")+'</div>';
-  const asignarBtn = (!b.tarjetaId && !soloLectura) ? '<button class="act p" style="margin:8px 0 0" onclick="asignarPendiente(\''+id+'\')">'+icon('user',15,'margin-right:6px')+'Asignar a una persona</button>' : '';
+  const asignarBtn = (!b.tarjetaId && !soloLectura) ? '<button class="act p" style="margin:8px 0 0" onclick="moverBienes([\''+id+'\'])">'+icon('user',15,'margin-right:6px')+'Asignar a una persona</button>' : '';
   const estadoActualTxt = {BUENO:"Bueno",REGULAR:"Regular",MALO:"Malo","PARA BAJA":"Para baja"}[b.estado] || "";
   const accionesExiste = soloLectura
     ? '<div class="powner" style="margin-top:6px">'+(esBajaB?'Último estado registrado: ':'')+(b.existe?('<b>'+esc(b.existe)+'</b>'+(estadoActualTxt?" · "+esc(estadoActualTxt):"")):(esBajaB?"sin verificar":"Sin verificar todavía"))+'</div>'
@@ -1069,6 +1018,7 @@ function itemCard(b, showOwner, extraChip, selUI){
     +(b.tarjetaAnteriorNumero && !esBajaB?'<div class="warnbox">↩ Descargado de tarjeta '+esc(b.tarjetaAnteriorNumero)+' ('+esc(b.responsableAnterior||"")+')</div>':'')
     +owner
     +refOficial
+    +(b.colaborador && normNombre(b.colaborador)!==normNombre(b.responsable) ? '<div class="colab-badge">'+icon('user',12,'margin-right:5px')+'Lo usa: '+esc(b.colaborador)+'</div>' : '')
     +asignarBtn
     +accionesExiste
     +'<div class="tools">'
@@ -1079,6 +1029,7 @@ function itemCard(b, showOwner, extraChip, selUI){
       +'<span class="moretog" onclick="verHistorial(\''+id+'\')">'+icon('clock',13)+' Historial</span>'
       +(esBajaB?'':'<span class="moretog" onclick="etiquetaBien(\''+id+'\')">'+icon('tag',13)+' Etiqueta QR</span>')
       +(esBajaB && puedeEd?'<span class="moretog" style="color:var(--naranja)" onclick="bajaRevertir(\''+id+'\')">'+icon('refreshCw',13)+' Revertir baja</span>':'')
+      +(!soloLectura && b.tarjetaId?'<span class="moretog" onclick="moverBienes([\''+id+'\'])">'+icon('swap',13)+' Mover a otra persona</span>':'')
       +(!soloLectura && b.tarjetaId?'<span class="moretog" style="color:var(--naranja)" onclick="descargarBien(\''+id+'\')">'+icon('logOut',13)+' Quitar de la tarjeta</span>':'')
       +(!soloLectura && b.esNuevo?'<span class="moretog" style="color:var(--rojo)" onclick="borrarBien(\''+id+'\')">'+icon('trash',13)+' Borrar</span>':'')
     +'</div>'
@@ -1093,6 +1044,9 @@ function itemCard(b, showOwner, extraChip, selUI){
         +'<div><label>No. de serie</label><input type="text" value="'+esc(b.serie||"")+'" '+(soloLectura?'readonly':'onchange="markCampo(\''+id+'\',\'serie\',this.value)"')+' placeholder="No. de serie"></div>'
         +'<div><label>Fecha de compra</label><input type="text" value="'+esc(b.fechaCompra||"")+'" '+(soloLectura?'readonly':'onchange="markCampo(\''+id+'\',\'fechaCompra\',this.value)"')+' placeholder="DD/MM/AAAA"></div>'
       +'</div>'
+      +'<label>Colaborador que lo usa (si es otra persona)</label>'
+      +(soloLectura ? '<div class="ubicro">'+esc(b.colaborador||"—")+'</div>'
+        : '<input type="text" list="listaColab" value="'+esc(b.colaborador||"")+'" onfocus="llenarListaColab()" onchange="markCampo(\''+id+'\',\'colaborador\',this.value.trim())" placeholder="Nombre del colaborador">')
       +'<label>Observaciones</label><input type="text" value="'+esc(b.observaciones||"")+'" '+(soloLectura?'readonly':'onchange="markCampo(\''+id+'\',\'observaciones\',this.value)"')+' placeholder="Ej. sin serie visible">'
       +'<div class="resumenbox">'
         +'<div class="resumenlbl">'+icon('clipboardCheck',13,'margin-right:5px')+'Resumen para copiar a la tarjeta</div>'
@@ -1100,8 +1054,20 @@ function itemCard(b, showOwner, extraChip, selUI){
         +'<button class="resumencopy" type="button" onclick="copiarResumenBien(\''+id+'\')">'+icon('clipboardCheck',14,'margin-right:6px')+'Copiar</button>'
       +'</div>'
     +'</div>'
+    +audAnterioresHtml(b)
     +(b.fechaVerificacion?'<div class="stamp">✓ '+esc(b.fechaVerificacion)+(b.verificadoPor?" · "+esc(b.verificadoPor):"")+'</div>':'')
   +'</div>';
+}
+function audAnterioresHtml(b){
+  const ks = Object.keys(b.auditorias||{}).sort().reverse(); if(!ks.length) return "";
+  return '<div class="stamp">'+ks.slice(0,3).map(function(k){ const x = b.auditorias[k];
+    return 'Auditoría '+esc(k.replace(/_/g," "))+': <b>'+esc(x.existe||"sin verificar")+'</b>'+(x.estado?' · '+esc(x.estado.toLowerCase()):'')+(x.responsable?' · con '+esc(x.responsable):''); }).join("<br>")+'</div>';
+}
+/* Sugerencias de nombres para "Colaborador", tomadas del listado de personal. */
+function llenarListaColab(){
+  let dl = document.getElementById("listaColab");
+  if(!dl){ dl = document.createElement("datalist"); dl.id = "listaColab"; document.body.appendChild(dl); }
+  dl.innerHTML = ((typeof listaNombresPersonal==="function") ? listaNombresPersonal() : []).map(function(n){ return '<option value="'+esc(n)+'">'; }).join("");
 }
 function borrarBien(id){
   if(!requiereEdicion()) return;
@@ -1138,34 +1104,44 @@ function actualizarContadoresPersona(){
   }
 }
 function repintarBienEnLista(id){
-  // Solo la vista de un responsable, sin búsqueda ni filtros de texto: es el camino de verificar.
-  if(mode.view!=="person" || mode.q || filtrosActivos() || mostrarFiltros || desasigModo) return false;
   const el = document.getElementById("it_"+id);
   const b = BIENES[id];
   if(!el || !b) return false;
-  if(b.tarjetaId !== mode.tarjetaId) return false;            // el bien salió de esta tarjeta
-  if(mode.filter==="pend" && b.existe) return false;          // ya no va en el filtro "Pendientes"
-  if(mode.filter==="list" && !b.existe) return false;         // ya no va en el filtro "Hechos"
+  const buscando = mode.q || filtrosActivos() || mostrarFiltros || oficioModo;
+  let html;
+  if(buscando){
+    if(!bienCoincideFiltros(b)) return false;                 // ya no cumple el filtro: se rehace la lista
+    html = itemCard(b, true, "", oficioModo);
+  } else if(mode.view==="person"){
+    if(b.tarjetaId !== mode.tarjetaId) return false;          // el bien salió de esta tarjeta
+    if(mode.filter==="pend" && b.existe) return false;        // ya no va en el filtro "Pendientes"
+    if(mode.filter==="list" && !b.existe) return false;       // ya no va en el filtro "Hechos"
+    html = itemCard(b, false, "", eligeModo ? selBienes() : null);
+  } else return false;
   const tmp = document.createElement("div");
-  tmp.innerHTML = itemCard(b);
+  tmp.innerHTML = html;
   const nuevo = tmp.firstElementChild;
   if(!nuevo) return false;
   el.replaceWith(nuevo);
-  actualizarContadoresPersona();
-  loadThumbs();
+  if(!buscando) actualizarContadoresPersona();
+  loadThumbs(nuevo);
   return true;
+}
+/* Guarda una verificación: el dato del bien, su movimiento en el historial y, de inmediato, lo que
+   se ve en pantalla (sin esperar a la nube). La usan la ficha, el modo rápido y el escáner. */
+function verificarBien(b, val, extra){
+  const patch = Object.assign({ existe: val, actualizado: firebase.firestore.FieldValue.serverTimestamp() }, extra||{});
+  if(val){ patch.fechaVerificacion = today(); patch.verificadoPor = META.by||""; }
+  db.collection("bienes").doc(b.id).update(patch).catch(function(){ toast("No se pudo guardar (revise conexión)"); });
+  const local = Object.assign({}, patch); delete local.actualizado;
+  if(BIENES[b.id]) Object.assign(BIENES[b.id], local);
+  Object.assign(b, local);
+  logMovimiento(b, {tipoMovimiento:"VERIFICACION", estado:b.estado||"", existe:val, ubicacion:b.ubicacion||"", observaciones:b.observaciones||""});
 }
 function markExiste(id,val){
   if(!requiereEdicion()) return;
   const b = BIENES[id]; if(!b) return;
-  const nuevo = b.existe===val ? "" : val;
-  const patch = { existe: nuevo, actualizado: firebase.firestore.FieldValue.serverTimestamp() };
-  if(nuevo){ patch.fechaVerificacion = today(); patch.verificadoPor = META.by||""; }
-  db.collection("bienes").doc(id).update(patch).catch(function(){ toast("No se pudo guardar (revise conexión)"); });
-  logMovimiento(b, {tipoMovimiento:"VERIFICACION", estado:b.estado||"", existe:nuevo, ubicacion:b.ubicacion||"", observaciones:b.observaciones||""});
-  // reflejar de inmediato en memoria y en pantalla, sin esperar el eco de la nube
-  b.existe = nuevo;
-  if(nuevo){ b.fechaVerificacion = today(); b.verificadoPor = META.by||""; }
+  verificarBien(b, b.existe===val ? "" : val);
   if(repintarBienEnLista(id)) _pintadosLocal.add(id); else renderPronto();
 }
 function markEstado(id,val){
@@ -1230,7 +1206,7 @@ function cambiarNumeroBien(id){
         tarjetaNuevaNumero: b.tarjetaNumero||"", responsableNuevo: b.responsable||"",
         estado: b.estado||"", ubicacion: b.ubicacion||"",
         observaciones: 'Número corregido de '+viejo+' a '+nuevo,
-        fecha: sello, fechaTxt: today(), capturadoPor: META.by||""
+        fecha: sello, fechaTxt: today(), capturadoPor: META.by||"", cuenta: miCuenta()
       }});
       // Lotes de 400 operaciones para no pasar el límite de 500.
       let p = Promise.resolve();
@@ -1283,8 +1259,8 @@ function markUbic(id,val){
 }
 function logMovimiento(b, extra){
   const rec = Object.assign({
-    codigo: b.codigo, tarjetaNumero: b.tarjetaNumero, responsable: b.responsable,
-    fecha: firebase.firestore.FieldValue.serverTimestamp(), fechaTxt: today(), capturadoPor: META.by||""
+    codigo: b.codigo||"", tarjetaNumero: b.tarjetaNumero||"", responsable: b.responsable||"",
+    fecha: firebase.firestore.FieldValue.serverTimestamp(), fechaTxt: today(), capturadoPor: META.by||"", cuenta: miCuenta()
   }, extra);
   db.collection("movimientos").add(rec).catch(function(){});
 }
@@ -1298,7 +1274,9 @@ const TIPO_MOV_TXT = {
   FUSION_TARJETAS: "Fusión de tarjetas duplicadas",
   HALLAZGO_ASIGNADO: "Asignado (era un hallazgo)",
   DESCARGADO: "Retirado de la tarjeta",
-  DESASIGNADO: "Desasignado (pasó a pendientes de asignar)"
+  DESASIGNADO: "Desasignado (pasó a pendientes de asignar)",
+  OPERADO_AS400: "Traslado operado en AS-400",
+  BAJA_AUTORIZADA: "Baja autorizada", BAJA_REVERTIDA: "Baja revertida", CORRECCION_NUMERO: "Número corregido"
 };
 function descargarBien(id){
   if(!requiereEdicion()) return;
@@ -1319,7 +1297,7 @@ function descargarBien(id){
     tarjetaAnteriorNumero: tarjetaAnteriorNumero, responsableAnterior: responsableAnterior,
     tarjetaNuevaNumero: "", responsableNuevo: "",
     estado: b.estado||"", ubicacion: b.ubicacion||"", observaciones: motivoDesasignar(b, "Ya no lo tenía físicamente"),
-    fecha: firebase.firestore.FieldValue.serverTimestamp(), fechaTxt: today(), capturadoPor: META.by||""
+    fecha: firebase.firestore.FieldValue.serverTimestamp(), fechaTxt: today(), capturadoPor: META.by||"", cuenta: miCuenta()
   }).catch(function(){});
 }
 /* Texto del movimiento al soltar un bien: si estaba verificado como SÍ se anota, para que el
@@ -1359,7 +1337,7 @@ function verHistorial(id){
         +'<div class="powner">'+cambioResp+'</div>'
         +(m.existe?'<div class="powner">Estado: '+esc(m.existe)+(m.estado?" · "+esc(m.estado):"")+(m.ubicacion?" · "+esc(m.ubicacion):"")+'</div>':'')
         +(m.observaciones?'<div class="powner">'+esc(m.observaciones)+'</div>':'')
-        +(m.capturadoPor?'<div class="stamp">Registrado por '+esc(m.capturadoPor)+'</div>':'')
+        +(m.capturadoPor||m.cuenta?'<div class="stamp">Registrado por '+esc(m.capturadoPor||m.cuenta)+(m.capturadoPor&&m.cuenta?' ('+esc(m.cuenta)+')':'')+'</div>':'')
       +'</div>';
     }).join("");
   }).catch(function(e){
@@ -1374,7 +1352,8 @@ function abrirActividadReciente(){
     +'<div id="actBody"><div class="hint">Cargando…</div></div>'
     +'<button class="act o" onclick="closeMenu()">Cerrar</button>';
   showSheet();
-  db.collection("movimientos").get().then(function(snap){
+  // Solo lo más reciente: antes se bajaba el historial completo para mostrar 60 renglones.
+  db.collection("movimientos").orderBy("fecha","desc").limit(60).get().then(function(snap){
     const movs = snap.docs.map(function(d){ return d.data(); });
     movs.sort(function(a,b){
       const ta = (a.fecha && a.fecha.toMillis) ? a.fecha.toMillis() : 0;
@@ -1394,7 +1373,7 @@ function actividadRow(m){
   return '<div class="tlist-item" style="display:block" onclick="verHistorial(\''+esc(bienDocId(m.codigo||""))+'\')">'
     +'<div style="display:flex;justify-content:space-between;gap:8px"><b>'+esc(tipoTxt)+'</b><small style="flex:none">'+esc(m.fechaTxt||"")+'</small></div>'
     +'<div class="powner">Bien '+esc(m.codigo||"")+' · '+esc(quien)+(m.ubicacion?" · "+esc(m.ubicacion):"")+'</div>'
-    +(m.capturadoPor?'<div class="stamp">Registrado por '+esc(m.capturadoPor)+'</div>':'')
+    +(m.capturadoPor||m.cuenta?'<div class="stamp">Registrado por '+esc(m.capturadoPor||m.cuenta)+(m.capturadoPor&&m.cuenta?' ('+esc(m.cuenta)+')':'')+'</div>':'')
   +'</div>';
 }
 /* ================= ASISTENTE DEL INVENTARIO (preguntas en lenguaje natural, 100% local) =================
@@ -1649,7 +1628,7 @@ function renderSearch(v){
   } else {
     if(hz.length) h += hz.map(hallCard).join("");
     if(ids.length===0 && hz.length===0 && !bajasQ.length) h += emptyState('Sin coincidencias', q?'Si el bien no está en el listado, use Nueva toma o Hallazgo':'Pruebe con otros filtros');
-    else h += ids.slice(0,200).map(function(id){ return itemCard(BIENES[id], true, "", oficioModo); }).join("");
+    else h += tandaHtml(ids, function(id){ return itemCard(BIENES[id], true, "", oficioModo); }, mode.q+JSON.stringify(searchFiltros)+oficioModo);
     if(bajasQ.length){
       h += '<div class="msec bajasec">'+icon('trash',13,'margin-right:5px')+'Dados de baja · no suman al total</div>'
         + bajasQ.slice(0,100).map(function(b){ return itemCard(b, true); }).join("");
@@ -1661,7 +1640,29 @@ function renderSearch(v){
           ? '<button class="ofbar-go baja" onclick="bajaFormulario()">'+icon('trash',15,'margin-right:6px')+'Registrar baja</button></div>'
           : '<button class="ofbar-go" onclick="oficioGenerar()">'+icon('download',15,'margin-right:6px')+'Generar oficio</button></div>');
   }
-  v.innerHTML = h; loadThumbs();
+  v.innerHTML = h; loadThumbs(); vigilarTandas();
+}
+/* Listas largas por tandas: se dibujan 30 tarjetas y el resto conforme se baja. Antes se armaban
+   hasta 200 de golpe (casi un segundo en el teléfono) y las demás no se veían ni se avisaba.
+   Si la lista se redibuja con la misma búsqueda, conserva cuántas llevaba para no perder el lugar. */
+const TANDA = 30;
+let _tanda = { firma:null, n:TANDA, ids:[], fn:null };
+function tandaHtml(ids, fn, firma){
+  _tanda = { firma:firma, n: _tanda.firma===firma ? Math.max(TANDA, _tanda.n) : TANDA, ids:ids, fn:fn };
+  return ids.slice(0,_tanda.n).map(fn).join("") + (ids.length>_tanda.n ? '<div id="masTanda" class="hint">Mostrando '+_tanda.n+' de '+ids.length+'…</div>' : '');
+}
+function vigilarTandas(){
+  const m = document.getElementById("masTanda"); if(!m) return;
+  new IntersectionObserver(function(e, obs){
+    if(!m.isConnected){ obs.disconnect(); return; }
+    if(!e.some(function(x){ return x.isIntersecting; })) return;
+    const d = document.createElement("div");
+    d.innerHTML = _tanda.ids.slice(_tanda.n, _tanda.n+TANDA).map(_tanda.fn).join("");
+    m.before(d); loadThumbs(d);
+    _tanda.n += TANDA;
+    if(_tanda.n >= _tanda.ids.length){ m.remove(); obs.disconnect(); }
+    else { m.textContent = "Mostrando "+_tanda.n+" de "+_tanda.ids.length+"…"; obs.unobserve(m); obs.observe(m); }
+  }, {rootMargin:"900px"}).observe(m);
 }
 /* ---- Oficio de egreso: se entra desde el menú ---- */
 function abrirOficioEgreso(){
@@ -1746,7 +1747,7 @@ function bajaRegistrar(){
         tarjetaNuevaNumero:"", responsableNuevo:"",
         estado:b.estado||"", ubicacion:b.ubicacion||"",
         observaciones:"Baja autorizada por "+doc+" a partir del "+desde+(motivo?(" — "+motivo):""),
-        fecha:sello, fechaTxt:today(), capturadoPor:META.by||""
+        fecha:sello, fechaTxt:today(), capturadoPor: META.by||"", cuenta: miCuenta()
       });
     });
     return batch.commit();
@@ -1804,13 +1805,12 @@ function bajaRevertir(id){
     tarjetaNuevaNumero:b.tarjetaNumero||"", responsableNuevo:b.responsable||"",
     estado:b.estado||"", ubicacion:b.ubicacion||"",
     observaciones:"Se revirtió la baja registrada con "+(b.bajaDocumento||"documento sin indicar"),
-    fecha:sello, fechaTxt:today(), capturadoPor:META.by||""
+    fecha:sello, fechaTxt:today(), capturadoPor: META.by||"", cuenta: miCuenta()
   });
   batch.commit().then(function(){ toast("Baja revertida ✓ — el bien volvió al inventario"); })
     .catch(function(){ toast("No se pudo revertir (revise conexión)"); });
 }
 // Helpers para el botón atrás (js/navegacion.js)
-window.__oficioEnModo = function(){ return oficioModo; };
 window.__oficioReset = function(){ oficioModo = false; oficioSel = new Set(); selProposito = "oficio"; };
 function oficioToggle(id, checked){
   if(checked) oficioSel.add(id); else oficioSel.delete(id);
@@ -1976,7 +1976,7 @@ function oficioImprimir(){
 function openHall(){ mode={view:"hall",tarjetaId:null,filter:"todos",q:""}; resetFiltrosBusqueda(); document.getElementById("search").value=""; render(); window.scrollTo(0,0); }
 function renderHall(v){
   const list = Object.values(HALLAZGOS).sort(function(a,b){ return (b.creadoTs||0)-(a.creadoTs||0); });
-  let h='<button class="backbtn" onclick="goHome()">‹ Responsables</button>';
+  let h='<button class="backbtn" onclick="goHome()">‹ Inicio</button>';
   h+='<div style="margin:6px 2px 8px"><div style="font-size:18px;font-weight:800;color:var(--naranja)">'+icon('camera',17,'margin-right:6px')+'Hallazgos</div>'
     +'<div style="font-size:12.5px;color:var(--gris2);margin-top:2px">Bienes encontrados que NO están en ninguna tarjeta.</div></div>';
   h+='<button class="act n" style="margin:4px 0 14px" onclick="newHallazgo()">'+icon('plusCircle',16,'margin-right:6px')+'Agregar bien encontrado</button>';
@@ -1999,13 +1999,14 @@ function hallCard(z){
   +'</div>';
 }
 function hfUbic(L){ const el=document.getElementById("hf_ubi"); if(el){ el.value=L; el.focus(); } }
-function newHallazgo(){ if(!requiereEdicion()) return; hallForm(null); }
+function newHallazgo(inv){ if(!requiereEdicion()) return; hallForm(null, typeof inv==="string"?inv:""); }
 function editHallazgo(id){ hallForm(HALLAZGOS[id]||null); }
-function hallForm(z){
+function hallForm(z, inv){
+  window.__hfGuardando = false;
   document.getElementById("sheet").innerHTML =
     '<div class="grip"></div><h3>'+(z?"Editar hallazgo":icon('plusCircle',17,'margin-right:6px')+"Bien encontrado (hallazgo)")+'</h3>'
     +'<div class="fform">'
-    +'<label>No. de inventario (si tiene placa)</label><input id="hf_inv" type="text" value="'+esc(z?z.inv:"")+'" placeholder="Ej. 512345 o vacío">'
+    +'<label>No. de inventario (si tiene placa)</label><input id="hf_inv" type="text" value="'+esc(z?z.inv:(inv||""))+'" placeholder="Ej. 512345 o vacío">'
     +'<label>Descripción del bien *</label><input id="hf_desc" type="text" value="'+esc(z?z.desc:"")+'" placeholder="Ej. Silla secretarial negra">'
     +'<label>Cantidad</label><input id="hf_cant" type="number" min="1" value="'+(z?z.cant:1)+'">'
     +'<label>¿Con quién / dónde se encontró?</label><input id="hf_resp" type="text" value="'+esc(z?z.resp:"")+'" placeholder="Nombre de la persona o lugar">'
@@ -2036,13 +2037,15 @@ function saveHallazgo(id){
   if(!requiereEdicion()) return;
   const g=function(x){return document.getElementById(x).value.trim();};
   const desc=g("hf_desc"); if(!desc){ toast("Escriba la descripción"); return; }
+  if(window.__hfGuardando) return;   // un segundo toque no debe crear otro hallazgo igual
+  window.__hfGuardando = true;
   const rec = { inv:g("hf_inv"), desc:desc, cant:Math.max(1,parseInt(g("hf_cant")||"1")||1),
     resp:g("hf_resp"), ubi:g("hf_ubi"), est:window.__hfEst||"", obs:g("hf_obs"),
     f: today(), by: META.by||"", creadoTs: Date.now(), foto: (id&&HALLAZGOS[id])?HALLAZGOS[id].foto||0:0 };
   const ref = id ? db.collection("hallazgos").doc(id) : db.collection("hallazgos").doc();
   ref.set(rec,{merge:true}).then(function(){
     closeMenu(); openHall(); toast(id?"Hallazgo actualizado ✓":"Hallazgo guardado ✓");
-  }).catch(function(){ toast("No se pudo guardar (revise conexión)"); });
+  }).catch(function(){ window.__hfGuardando = false; toast("No se pudo guardar (revise conexión)"); });
 }
 function delHallazgo(id){
   if(!requiereEdicion()) return;
@@ -2052,13 +2055,52 @@ function delHallazgo(id){
 }
 
 /* ================= NUEVA TOMA (levantar por persona / reasignar) ================= */
+/* La toma vivía solo en memoria: si entraba una llamada, se bloqueaba el teléfono o se tocaba otra
+   pestaña, se perdía todo lo anotado. Ahora se guarda un borrador en el teléfono con cada cambio y
+   se recupera al volver. Las fotos no van en el borrador: ya están en la base de fotos local. */
+const TOMA_KEY = "inv_ai_toma_borrador";
+function sesTieneAlgo(s){ return !!(s && ((s.persona||"").trim() || s.items.length || s.firmaB64)); }
+function sesGuardarBorrador(){
+  try{
+    if(!curSes || curSes.guardando) return;
+    if(!sesTieneAlgo(curSes)){ localStorage.removeItem(TOMA_KEY); return; }
+    const c = Object.assign({}, curSes, { fotoB64: undefined, items: curSes.items.map(function(it){ return Object.assign({}, it, {fotoB64: undefined}); }) });
+    localStorage.setItem(TOMA_KEY, JSON.stringify(c));
+  }catch(e){}
+}
+function sesOlvidarBorrador(){ try{ localStorage.removeItem(TOMA_KEY); }catch(e){} }
+function sesRecuperarBorrador(){
+  if(curSes || !puedeEditar()) return;
+  try{ const c = JSON.parse(localStorage.getItem(TOMA_KEY)||"null"); if(sesTieneAlgo(c)){ curSes = c; curSes.recuperada = true; } }catch(e){}
+}
+let _tBorrador = null;
+["input","click","change","pointerup"].forEach(function(ev){
+  document.getElementById("view").addEventListener(ev, function(){
+    if(mode.view!=="ses") return;
+    clearTimeout(_tBorrador); _tBorrador = setTimeout(sesGuardarBorrador, 400);
+  });
+});
+document.addEventListener("visibilitychange", function(){ if(document.hidden) sesGuardarBorrador(); });
+window.addEventListener("pagehide", sesGuardarBorrador);
+
+function sesVacia(){ return { tipo:"existente", tarjetaId:null, numero:"", persona:"", empleado:"", correo:"", loc:"", foto:0, items:[], firmaB64:null, provisional:false }; }
+/* Si hay una toma sin terminar se continúa esa; para empezar otra está "Descartar". */
 function newSession(){
   if(!requiereEdicion()) return;
-  fotoDel("Lses");
-  curSes = { tipo:"existente", tarjetaId:null, numero:"", persona:"", empleado:"", correo:"", loc:"", foto:0, items:[], firmaB64:null, provisional:false };
+  if(sesTieneAlgo(curSes)) curSes.recuperada = true;
+  else { fotoDel("Lses"); curSes = sesVacia(); }
   mode.view="ses"; mode.q=""; resetFiltrosBusqueda(); document.getElementById("search").value=""; render(); window.scrollTo(0,0);
 }
-function cancelSession(){ fotoDel("Lses"); curSes=null; goHome(); }
+/* Volver al inicio no la descarta: queda en "Qué sigue" para continuarla. */
+function cancelSession(){
+  if(sesTieneAlgo(curSes)) sesGuardarBorrador(); else { curSes = null; sesOlvidarBorrador(); }
+  goHome();
+}
+function sesDescartar(){
+  if(!confirm("¿Descartar esta toma? Se perderá lo que anotó en ella (los bienes no cambian).")) return;
+  curSes.items.forEach(function(it){ if(it.foto) fotoDel("A"+it.iid); });
+  fotoDel("Lses"); sesOlvidarBorrador(); curSes = sesVacia(); render(); window.scrollTo(0,0);
+}
 function sesSetTipo(t){
   curSes.tipo=t;
   if(t==="nueva"){
@@ -2083,7 +2125,9 @@ function sesSetLoc(l){ curSes.loc=l; render(); }
 function sesSetProvisional(v){ curSes.provisional=!!v; if(v) curSes.numero=""; render(); }
 function renderSession(v){
   const s = curSes; if(!s){ goHome(); return; }
-  let h = '<button class="backbtn" onclick="cancelSession()">‹ Cancelar</button>';
+  let h = '<div class="sestop"><button class="backbtn" onclick="cancelSession()">‹ Inicio</button>'
+    +(sesTieneAlgo(s)?'<span class="moretog" style="color:var(--rojo)" onclick="sesDescartar()">'+icon('trash',13)+' Descartar</span>':'')+'</div>';
+  if(s.recuperada) h += '<div class="desasigaviso">'+icon('clock',15)+'<div><b>Toma sin terminar.</b> Aquí está todo lo que llevaba anotado: siga y guárdela.</div></div>';
   h += '<div class="item" style="border-left-color:var(--titulo)"><div class="fform">';
   h += '<label>¿A qué tarjeta pasan estos bienes?</label>';
   h += '<div class="toggle2">'
@@ -2114,16 +2158,6 @@ function renderSession(v){
     if(coincide) h += '<div class="pill-mail">✓ Ya existe una tarjeta con el nombre exacto "'+esc(coincide.responsable)+'" y sin número asignado — se le agregarán estos bienes ahí (mismo correo, mismo empleado).</div>';
     if(s.provisional && s.persona && buscarTarjetaPorNombre(s.persona)) h += '<div class="note">Esta persona ya tiene otra tarjeta; la provisional se crea <b>aparte</b> y no toca la existente.</div>';
   }
-  h += '<label>No. de empleado (opcional)</label><input id="sp_emp" value="'+esc(s.empleado)+'" oninput="curSes.empleado=this.value" inputmode="numeric">';
-  h += '<label>Correo electrónico (para el aviso automático)</label><input id="sp_mail" type="email" value="'+esc(s.correo)+'" oninput="curSes.correo=this.value" placeholder="nombre@igss.gob.gt">';
-  h += '<div class="tools" style="margin-top:10px"><button class="fotobtn" id="fb_Lses" data-label="Foto de la persona" onclick="takePhoto(\'Lses\')">'+icon('camera',15)+' Foto de la persona</button>'
-     + '<img class="thumb" id="th_Lses" style="display:none" onclick="viewPhoto(\'Lses\')"></div>';
-  h += '<label style="margin-top:10px">Firma de recibido (opcional)</label>'
-     + '<div style="font-size:11.5px;color:var(--gris2);margin-bottom:6px">Si el responsable está presente, que firme aquí como constancia de que recibió los bienes.</div>'
-     + '<canvas id="firmaPad" style="width:100%;height:140px;border:1.5px dashed #C7CEDA;border-radius:10px;background:#fff;touch-action:none;cursor:crosshair"></canvas>'
-     + '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px">'
-     + '<span style="font-size:11.5px;color:var(--gris2)" id="firmaEstado">Sin firmar</span>'
-     + '<span class="moretog" onclick="limpiarFirma()">Borrar firma</span></div>';
   h += '</div></div>';
   const precargados = s.items.filter(function(it){ return it.preexistente; }).length;
   const labelAdd = precargados
@@ -2131,16 +2165,31 @@ function renderSession(v){
     : 'Números de bien que tiene esta persona';
   h += '<div class="item"><label style="font-size:12px;color:var(--gris);font-weight:700">'+labelAdd+'</label>'
      + '<div style="display:flex;gap:8px;margin-top:6px"><input id="invin" style="flex:1;padding:12px;border:1.5px solid #E2E6EC;border-radius:10px;font-size:17px;font-weight:700" placeholder="Léalo del bien y escríbalo" onkeydown="if(event.key===\'Enter\'){event.preventDefault();addInv();}">'
-     + '<button class="act p" style="margin:0;width:auto;padding:0 18px" onclick="addInv()">Agregar</button></div>'
+          + '<button class="act p" style="margin:0;width:auto;padding:0 18px" onclick="addInv()">Agregar</button></div>'
+     + '<button class="act q" style="margin-top:8px" onclick="abrirEscaner({toma:true})">'+icon('scan',17,'margin-right:7px')+'Agregar escaneando las etiquetas</button>'
      + '<div style="font-size:11.5px;color:var(--gris2);margin-top:6px" id="sescount">'+sesResumenTxt()+'</div></div>';
   h += '<div class="sestotal" id="sestotal">'+sesTotalTxt()+'</div>';
   if(s.tarjetaId && precargados){
     h += '<div class="hint" style="margin:2px 2px 8px">Abajo están los bienes de esta tarjeta, ya marcados <b>Aún lo tiene</b>. Cambie a <b>Ya no lo tiene</b> los que la persona ya no tenga.</div>';
   }
   h += '<div id="sesitems">'+s.items.map(sesItemCard).join("")+'</div>';
-  h += '<button class="act g" onclick="saveSession()">✓ Guardar toma y enviar correo (<span id="sessavecount">'+sesConteo().tiene+'</span> bienes)</button>';
+  const opc = [s.empleado?"empleado":"", s.correo?"correo":"", s.foto?"foto":"", s.firmaB64?"firma":""].filter(Boolean);
+  h += '<details class="item sesopc" id="sesopc" '+(s.opcAbierto?"open":"")+' ontoggle="curSes.opcAbierto=this.open; if(this.open) initFirmaPad();">'
+     + '<summary>Correo, foto y firma de recibido <small>'+(opc.length?('Listo: '+opc.join(", ")):'Opcional')+'</small></summary><div class="fform">'
+     + '<label>No. de empleado</label><input id="sp_emp" value="'+esc(s.empleado)+'" oninput="curSes.empleado=this.value" inputmode="numeric">'
+     + '<label>Correo electrónico (para el aviso automático)</label><input id="sp_mail" type="email" value="'+esc(s.correo)+'" oninput="curSes.correo=this.value" placeholder="nombre@igss.gob.gt">'
+     + '<div class="tools" style="margin-top:10px"><button class="fotobtn" id="fb_Lses" data-label="Foto de la persona" onclick="takePhoto(\'Lses\')">'+icon('camera',15)+' Foto de la persona</button>'
+     + '<img class="thumb" id="th_Lses" style="display:none" onclick="viewPhoto(\'Lses\')"></div>'
+     + '<label style="margin-top:10px">Firma de recibido</label>'
+     + '<div style="font-size:11.5px;color:var(--gris2);margin-bottom:6px">Si el responsable está presente, que firme aquí como constancia de que recibió los bienes.</div>'
+     + '<canvas id="firmaPad" style="width:100%;height:140px;border:1.5px dashed #C7CEDA;border-radius:10px;background:#fff;touch-action:none;cursor:crosshair"></canvas>'
+     + '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px">'
+     + '<span style="font-size:11.5px;color:var(--gris2)" id="firmaEstado">Sin firmar</span>'
+     + '<span class="moretog" onclick="limpiarFirma()">Borrar firma</span></div></div></details>';
+  h += '<div class="ofbar"><span class="ofbar-n"><span id="sessavecount">'+sesConteo().tiene+'</span> bienes</span>'
+     + '<button class="ofbar-go" id="sesguardar" onclick="saveSession()">'+icon('check',16,'margin-right:6px')+'Guardar toma</button></div>';
   v.innerHTML = h; loadThumbs();
-  setTimeout(initFirmaPad, 50);
+  if(s.opcAbierto) setTimeout(initFirmaPad, 50);
 }
 /* ================= FIRMA DE RECIBIDO (canvas) ================= */
 let firmaCtx=null, firmaDibujando=false, firmaTieneTrazo=false;
@@ -2305,7 +2354,7 @@ function asignarNumeroTarjeta(id){
   const t = TARJETAS[id]; if(!t) return;
   pedirTexto("Asignar número de tarjeta", "Escriba el número real de la tarjeta de responsabilidad de "+(t.responsable||"esta persona")+".", t.numero||"", "text", function(val){
     const num = (val||"").trim(); if(!num) return;
-    const batch = db.batch();
+    const batch = loteLargo();
     batch.set(db.collection("tarjetas").doc(id), { numero:num, provisional:false, actualizada: firebase.firestore.FieldValue.serverTimestamp() }, {merge:true});
     bienesDe(id).forEach(function(b){ batch.update(db.collection("bienes").doc(b.id), { tarjetaNumero:num }); });
     batch.commit().then(function(){ toast("Número de tarjeta asignado ✓"); }).catch(function(){ toast("No se pudo guardar (revise conexión)"); });
@@ -2318,18 +2367,22 @@ function buscarBienPorCodigoOSiges(raw){
   const n = norm(raw);
   return Object.values(BIENES).find(function(b){ return b.codigoSiges && norm(b.codigoSiges)===n; }) || null;
 }
+/* Agrega un bien a la toma por su número. La usan el campo de texto y el escáner. */
 function addInv(){
   const el = document.getElementById("invin"); const raw = (el?el.value:"").trim(); if(!raw) return;
+  sesAgregar(raw);
+  el.value=""; el.focus();
+}
+function sesAgregar(raw){
   const enBaja = BAJAS[bienDocId(raw)];
   if(enBaja){
     toast('El bien '+enBaja.codigo+' está dado de BAJA ('+(enBaja.bajaDocumento||"baja autorizada")+'). No se agrega.');
-    el.value=""; el.focus(); return;
+    return;
   }
   const existing = buscarBienPorCodigoOSiges(raw);
   const cn = existing ? existing.id : bienDocId(raw);
   if(curSes.items.some(function(it){ return bienDocId(it.codigo)===cn; })){
     toast("Ese bien ya está en la lista de esta toma");
-    el.value=""; el.focus();
     return;
   }
   const item = { iid: "i"+Date.now()+Math.random().toString(36).slice(2,6), codigo: existing? existing.codigo : raw,
@@ -2345,7 +2398,7 @@ function addInv(){
     ubic: existing? (existing.ubicacion||"") : "",
     foto:0 };
   curSes.items.unshift(item);
-  el.value=""; renderSesItems(); el.focus();
+  renderSesItems(); sesGuardarBorrador();
   // El bien ya es el mismo bien físico: si ya tenía foto guardada, se trae para que no se pierda al reasignarlo
   if(existing && existing.fotoBien){
     fotoGet("B"+existing.id).then(function(r){
@@ -2357,14 +2410,6 @@ function addInv(){
       });
     }).catch(function(){});
   }
-}
-function asignarPendiente(id){
-  const b = BIENES[id]; if(!b) return;
-  newSession();
-  setTimeout(function(){
-    const el = document.getElementById('invin');
-    if(el){ el.value = b.codigo; addInv(); }
-  }, 60);
 }
 function sesItemCard(it){
   const yaNo = it.preexistente && it.tiene===false;
@@ -2428,139 +2473,118 @@ function buscarTarjetaPorNombre(nombre){
   if(!n) return null;
   return Object.values(TARJETAS).find(function(t){ return t.activa!==false && norm(t.responsable)===n; }) || null;
 }
-function resolverTarjetaDestino(s){
+/* A qué tarjeta van los bienes de la toma y qué se le escribe. No guarda nada por su cuenta: la
+   tarjeta y sus bienes se guardan juntos, para que no pueda quedar una sin los otros. */
+function tarjetaDestino(s){
+  const sello = firebase.firestore.FieldValue.serverTimestamp();
   if(s.tipo==="existente" && s.tarjetaId){
-    return db.collection("tarjetas").doc(s.tarjetaId).set({
-      responsable: s.persona, empleado: s.empleado||"", correo: s.correo||"",
-      actualizada: firebase.firestore.FieldValue.serverTimestamp()
-    }, {merge:true}).then(function(){ return {id:s.tarjetaId, numero:s.numero||""}; });
+    return { id:s.tarjetaId, numero:s.numero||"", data:{ responsable:s.persona, empleado:s.empleado||"", correo:s.correo||"", actualizada:sello } };
   }
+  const nueva = { responsable:s.persona, empleado:s.empleado||"", correo:s.correo||"", puesto:"", tipo:"INDIVIDUAL", activa:true, creada:sello, actualizada:sello };
   // Provisional explícita: SIEMPRE una tarjeta aparte, aunque la persona ya tenga otra.
   // Se usa un id único para no pisar ninguna tarjeta existente (ni la real ni otra provisional).
-  if(s.provisional){
-    const tidP = "PROV_"+bienDocId(s.persona)+"_"+Date.now();
-    const refP = db.collection("tarjetas").doc(tidP);
-    return refP.set({
-      numero: "", responsable: s.persona, empleado: s.empleado||"", correo: s.correo||"",
-      puesto: "", tipo: "INDIVIDUAL", activa: true, provisional: true,
-      creada: firebase.firestore.FieldValue.serverTimestamp(), actualizada: firebase.firestore.FieldValue.serverTimestamp()
-    }, {merge:true}).then(function(){ return {id:tidP, numero:""}; });
-  }
-  let tid = tarjetaDocId(s.numero);
-  let numeroFinal = s.numero||"";
-  if(!tid){
+  if(s.provisional) return { id:"PROV_"+bienDocId(s.persona)+"_"+Date.now(), numero:"", data:Object.assign(nueva, {numero:"", provisional:true}) };
+  let id = tarjetaDocId(s.numero), numero = s.numero||"";
+  if(!id){
     const previa = buscarTarjetaPorNombre(s.persona);
-    if(previa){ tid = previa.id; numeroFinal = previa.numero||""; }
-    else { tid = "PEND_"+bienDocId(s.persona); }
+    if(previa){ id = previa.id; numero = previa.numero||""; }
+    else id = "PEND_"+bienDocId(s.persona);
   }
-  const ref = db.collection("tarjetas").doc(tid);
-  return ref.set({
-    numero: numeroFinal, responsable: s.persona, empleado: s.empleado||"", correo: s.correo||"",
-    puesto: "", tipo: "INDIVIDUAL", activa: true, provisional: !numeroFinal,
-    creada: firebase.firestore.FieldValue.serverTimestamp(), actualizada: firebase.firestore.FieldValue.serverTimestamp()
-  }, {merge:true}).then(function(){ return {id:ref.id, numero:numeroFinal}; });
+  return { id:id, numero:numero, data:Object.assign(nueva, {numero:numero, provisional:!numero}) };
 }
 function saveSession(){
   if(!requiereEdicion()) return;
   const s = curSes;
   if(!s.persona || !s.persona.trim()){ toast("Escriba el nombre del responsable"); return; }
   if(s.items.length===0){ toast("Agregue al menos un número de bien"); return; }
-  toast("Guardando…");
-  resolverTarjetaDestino(s).then(function(dest){
-    const batch = db.batch();
-    const nowTxt = today();
-    const subirPendientes = [];   // fotos que aún no tienen URL de Drive al momento de guardar
-    if(s.firmaB64){
-      batch.set(db.collection("tarjetas").doc(dest.id), {firmaRecibida:true, firmaFecha:nowTxt, firmaPersona:s.persona}, {merge:true});
+  if(s.guardando) return;   // un segundo toque no debe guardar la misma toma dos veces
+  s.guardando = true;
+  const btn = document.getElementById("sesguardar"); if(btn){ btn.disabled = true; btn.textContent = "Guardando…"; }
+  const dest = tarjetaDestino(s);
+  const batch = loteLargo();
+  const nowTxt = today();
+  const fotos = [];   // fotos tomadas en esta toma: pasan a la llave del bien y se suben a Drive
+  batch.set(db.collection("tarjetas").doc(dest.id), dest.data, {merge:true});
+  if(s.firmaB64){
+    batch.set(db.collection("tarjetas").doc(dest.id), {firmaRecibida:true, firmaFecha:nowTxt, firmaPersona:s.persona}, {merge:true});
+  }
+  s.items.forEach(function(it){
+    const cn = bienDocId(it.codigo);
+    const ref = db.collection("bienes").doc(cn);
+    // "Ya no lo tiene": si el bien sigue en ESTA tarjeta, se suelta a Pendientes de asignar
+    // (guardando de quién era). Si ya lo tiene otra persona (lo trasladaron), se respeta.
+    if(it.preexistente && it.tiene===false){
+      const actual = BIENES[cn];
+      if(actual && actual.tarjetaId === dest.id){
+        batch.set(ref, {
+          tarjetaId:null, tarjetaNumero:"", responsable:"", existe:"",
+          tarjetaAnteriorNumero: actual.tarjetaNumero||dest.numero||"",
+          responsableAnterior: actual.responsable||s.persona||"",
+          actualizado: firebase.firestore.FieldValue.serverTimestamp()
+        }, {merge:true});
+        const movRefD = db.collection("movimientos").doc();
+        batch.set(movRefD, {
+          codigo: it.codigo, tipoMovimiento:"DESCARGADO",
+          tarjetaAnteriorNumero: actual.tarjetaNumero||dest.numero||"", responsableAnterior: actual.responsable||s.persona||"",
+          tarjetaNuevaNumero:"", responsableNuevo:"",
+          estado: actual.estado||"", ubicacion: actual.ubicacion||"", observaciones: it.obs||"Ya no lo tenía en la toma física",
+          fecha: firebase.firestore.FieldValue.serverTimestamp(), fechaTxt: nowTxt, capturadoPor: META.by||"", cuenta: miCuenta()
+        });
+      }
+      // si ya está con otra persona o en pendientes, no se toca (queda vinculado a quien lo tenga)
+      return;
     }
-    s.items.forEach(function(it){
-      const cn = bienDocId(it.codigo);
-      const ref = db.collection("bienes").doc(cn);
-      // "Ya no lo tiene": si el bien sigue en ESTA tarjeta, se suelta a Pendientes de asignar
-      // (guardando de quién era). Si ya lo tiene otra persona (lo trasladaron), se respeta.
-      if(it.preexistente && it.tiene===false){
-        const actual = BIENES[cn];
-        if(actual && actual.tarjetaId === dest.id){
-          batch.set(ref, {
-            tarjetaId:null, tarjetaNumero:"", responsable:"", existe:"",
-            tarjetaAnteriorNumero: actual.tarjetaNumero||dest.numero||"",
-            responsableAnterior: actual.responsable||s.persona||"",
-            actualizado: firebase.firestore.FieldValue.serverTimestamp()
-          }, {merge:true});
-          const movRefD = db.collection("movimientos").doc();
-          batch.set(movRefD, {
-            codigo: it.codigo, tipoMovimiento:"DESCARGADO",
-            tarjetaAnteriorNumero: actual.tarjetaNumero||dest.numero||"", responsableAnterior: actual.responsable||s.persona||"",
-            tarjetaNuevaNumero:"", responsableNuevo:"",
-            estado: actual.estado||"", ubicacion: actual.ubicacion||"", observaciones: it.obs||"Ya no lo tenía en la toma física",
-            fecha: firebase.firestore.FieldValue.serverTimestamp(), fechaTxt: nowTxt, capturadoPor: META.by||""
-          });
-        }
-        // si ya está con otra persona o en pendientes, no se toca (queda vinculado a quien lo tenga)
-        return;
-      }
-      const huboTraslado = !it.esNuevo && it.origenTarjetaId && it.origenTarjetaId!==dest.id;
-      const tieneFoto = !!(it.fotoB64 || it.foto);
-      const datosBien = {
-        codigo: it.codigo, descripcion: it.desc||it.codigo, valor: it.valor||0,
-        tarjetaId: dest.id, tarjetaNumero: dest.numero||"", responsable: s.persona,
-        tipo: it.esNuevo? "INDIVIDUAL": (it.tipoOrig||"INDIVIDUAL"),
-        estado: it.estado||"", existe: "SÍ",
-        fechaVerificacion: nowTxt, verificadoPor: META.by||"",
-        esNuevo: !!it.esNuevo, observaciones: it.obs||"", notaDuplicado: "",
-        tarjetaAnteriorNumero: huboTraslado? (it.origenTarjetaNumero||"") : "",
-        responsableAnterior: huboTraslado? (it.origenResponsable||"") : "",
-        actualizado: firebase.firestore.FieldValue.serverTimestamp()
-      };
-      if(it.ubic) datosBien.ubicacion = it.ubic;   // ubicación elegida en la toma
-      if(tieneFoto) datosBien.fotoBien = 1;
-      if(it.fotoUrl) datosBien.fotoUrl = it.fotoUrl;
-      else if(tieneFoto) subirPendientes.push({cn:cn, name: it.fotoName||("BIEN_"+sanit(it.codigo)+".jpg"), it: it});
-      batch.set(ref, datosBien, {merge:true});
-      const movRef = db.collection("movimientos").doc();
-      batch.set(movRef, {
-        codigo: it.codigo, tipoMovimiento: it.esNuevo?"HALLAZGO_ASIGNADO":"REASIGNACION",
-        tarjetaAnteriorNumero: it.origenTarjetaNumero||"", responsableAnterior: it.origenResponsable||"",
-        tarjetaNuevaNumero: dest.numero||"", responsableNuevo: s.persona,
-        estado: it.estado||"", ubicacion: it.ubic || (BIENES[cn]&&BIENES[cn].ubicacion)||"", observaciones: it.obs||"",
-        fecha: firebase.firestore.FieldValue.serverTimestamp(), fechaTxt: nowTxt, capturadoPor: META.by||""
-      });
-      // Mover la foto de la toma (clave temporal) a la clave permanente del bien, para que no se pierda al ver el bien después
-      if(it.fotoB64){
-        fotoPut({k:"B"+cn, b64:it.fotoB64, name: it.fotoName||("BIEN_"+cn+".jpg"), ts:Date.now()});
-        fotoDel("A"+it.iid);
-      } else if(it.foto){
-        fotoGet("A"+it.iid).then(function(r){
-          if(r){ fotoPut({k:"B"+cn, b64:r.b64, name:r.name, ts:Date.now()}); fotoDel("A"+it.iid); }
-        }).catch(function(){});
-      }
+    const huboTraslado = !it.esNuevo && it.origenTarjetaId && it.origenTarjetaId!==dest.id;
+    const tieneFoto = !!(it.fotoB64 || it.foto);
+    const datosBien = {
+      codigo: it.codigo, descripcion: it.desc||it.codigo, valor: it.valor||0,
+      tarjetaId: dest.id, tarjetaNumero: dest.numero||"", responsable: s.persona,
+      tipo: it.esNuevo? "INDIVIDUAL": (it.tipoOrig||"INDIVIDUAL"),
+      estado: it.estado||"", existe: "SÍ",
+      fechaVerificacion: nowTxt, verificadoPor: META.by||"",
+      esNuevo: !!it.esNuevo, observaciones: it.obs||"", notaDuplicado: "",
+      tarjetaAnteriorNumero: huboTraslado? (it.origenTarjetaNumero||"") : "",
+      responsableAnterior: huboTraslado? (it.origenResponsable||"") : "",
+      actualizado: firebase.firestore.FieldValue.serverTimestamp()
+    };
+    if(it.ubic) datosBien.ubicacion = it.ubic;   // ubicación elegida en la toma
+    if(tieneFoto) datosBien.fotoBien = 1;
+    if(it.fotoUrl) datosBien.fotoUrl = it.fotoUrl;
+    batch.set(ref, datosBien, {merge:true});
+    const movRef = db.collection("movimientos").doc();
+    batch.set(movRef, {
+      // Un bien que ya estaba en esta tarjeta no cambió de manos: es una verificación, no un traslado.
+      codigo: it.codigo, tipoMovimiento: it.esNuevo ? "HALLAZGO_ASIGNADO" : (it.origenTarjetaId===dest.id ? "VERIFICACION" : "REASIGNACION"),
+      existe: "SÍ",
+      tarjetaAnteriorNumero: it.origenTarjetaNumero||"", responsableAnterior: it.origenResponsable||"",
+      tarjetaNuevaNumero: dest.numero||"", responsableNuevo: s.persona,
+      estado: it.estado||"", ubicacion: it.ubic || (BIENES[cn]&&BIENES[cn].ubicacion)||"", observaciones: it.obs||"",
+      fecha: firebase.firestore.FieldValue.serverTimestamp(), fechaTxt: nowTxt, capturadoPor: META.by||"", cuenta: miCuenta()
     });
-    return batch.commit().then(function(){
-      // La cámara sube a Drive en segundo plano; si la toma se guardó antes de que
-      // terminara, el bien quedaría sin fotoUrl. Aquí se completa: se sube (o se reusa
-      // la URL ya lista) y se escribe el enlace de Drive en el bien.
-      subirPendientes.forEach(function(pf){
-        if(pf.it && pf.it.fotoUrl){ db.collection("bienes").doc(pf.cn).update({fotoUrl:pf.it.fotoUrl}).catch(function(){}); return; }
-        const enviar = function(b64){ if(!b64) return; subirFoto(pf.name,b64).then(function(url){
-          if(url){ if(pf.it) pf.it.fotoUrl=url; db.collection("bienes").doc(pf.cn).update({fotoUrl:url}).catch(function(){}); } }); };
-        if(pf.it && pf.it.fotoB64) enviar(pf.it.fotoB64);
-        else fotoGet("B"+pf.cn).then(function(r){ enviar(r&&r.b64); }).catch(function(){});
-      });
-      return dest;
+    if(tieneFoto) fotos.push({cn:cn, it:it, nombre: it.fotoName||("BIEN_"+sanit(it.codigo)+".jpg")});
+  });
+  batch.commit().then(function(){
+    // La foto deja la llave temporal de la toma y pasa a la del bien; la cola la sube a Drive.
+    fotos.forEach(function(f){
+      (f.it.fotoB64 ? Promise.resolve({b64:f.it.fotoB64}) : fotoGet("A"+f.it.iid)).then(function(r){
+        if(!r) return;
+        return fotoPut({k:"B"+f.cn, b64:r.b64, name:f.nombre, ts:Date.now()}).then(function(){
+          fotoDel("A"+f.it.iid);
+          if(!f.it.fotoUrl) colaFoto("B"+f.cn, f.nombre);
+        });
+      }).catch(function(){});
     });
-  }).then(function(dest){
     if(s.firmaB64){
       const nombreFirma = "FIRMA_"+sanit(s.persona)+"_"+dest.id+".jpg";
-      fotoPut({k:"S"+dest.id, b64:s.firmaB64, name:nombreFirma, ts:Date.now()});
-      subirFoto(nombreFirma, s.firmaB64).then(function(url){
-        if(url) db.collection("tarjetas").doc(dest.id).update({firmaUrl:url}).catch(function(){});
-      });
+      fotoPut({k:"S"+dest.id, b64:s.firmaB64, name:nombreFirma, ts:Date.now()}).then(function(){ colaFoto("S"+dest.id, nombreFirma); }).catch(function(){});
     }
-    toast("Toma guardada ✓ ("+s.items.length+" bienes)");
-    return notificarPersona(s, dest.numero||"");
-  }).then(function(){
-    curSes = null; goHome();
+    curSes = null; sesOlvidarBorrador();
+    toast("Toma guardada ✓ ("+s.items.length+" bienes)"+(navigator.onLine===false?" — se sube al volver la señal":""));
+    goHome();
+    notificarPersona(s, dest.numero||"");
   }).catch(function(e){
+    s.guardando = false;
+    if(btn){ btn.disabled = false; btn.textContent = "Guardar toma"; }
     toast("No se pudo guardar: "+(e.message||e));
   });
 }
@@ -2578,7 +2602,7 @@ function notificarPersona(s, numeroReal){
   const fotoPromesas = [];
   s.items.forEach(function(it){
     if(it.fotoB64){ fotoPromesas.push(Promise.resolve({name: it.fotoName||("BIEN_"+it.codigo+".jpg"), b64: it.fotoB64})); }
-    else if(it.foto){ fotoPromesas.push(fotoGet("A"+it.iid).then(function(r){ return r?{name:r.name,b64:r.b64}:null; }).catch(function(){return null;})); }
+    else if(it.foto){ fotoPromesas.push(fotoGet("A"+it.iid).then(function(r){ return r || fotoGet("B"+bienDocId(it.codigo)); }).then(function(r){ return r?{name:r.name,b64:r.b64}:null; }).catch(function(){return null;})); }
   });
   if(s.fotoB64){ fotoPromesas.push(Promise.resolve({name: s.fotoName||"PERSONA.jpg", b64: s.fotoB64})); }
   else if(s.foto){ fotoPromesas.push(fotoGet("Lses").then(function(r){ return r?{name:r.name,b64:r.b64}:null; }).catch(function(){return null;})); }
@@ -2588,11 +2612,14 @@ function notificarPersona(s, numeroReal){
     const payload = { type:"notificar", correo:s.correo, persona:s.persona, tarjeta:numeroReal||"(pendiente)",
       ubicacion:(s.items.find(function(it){return it.ubic;})||{}).ubic||s.loc||"", fecha: today(), capturadoPor: META.by||"", detalle: detalle, items: itemsMail,
       fotos: fotos.filter(Boolean) };
-    return fetch(META.gsUrl, {method:"POST", body: JSON.stringify(payload)});
+    if(navigator.onLine===false){ colaCorreo(payload); toast("Sin señal: el correo a "+s.correo+" saldrá al volver la conexión"); return null; }
+    return fetch(META.gsUrl, {method:"POST", body: JSON.stringify(payload)}).catch(function(){ colaCorreo(payload); return null; });
   }).then(function(r){
+    if(!r) return null;
     return r.json().catch(function(){ return null; });
   }).then(function(j){
     if(j && j.ok===false){ toast("⚠️ Los bienes SÍ se guardaron, pero Apps Script no pudo enviar el correo: "+(j.error||"error desconocido")); return; }
+    if(!j) return;
     toast("✉️ Correo enviado a "+s.correo+(conFoto?" con "+conFoto+" foto(s)":""));
   }).catch(function(e){
     toast("⚠️ Los bienes SÍ se guardaron, pero el correo no se pudo enviar (revise conexión/Apps Script)");
@@ -2649,12 +2676,12 @@ document.getElementById("camin").addEventListener("change", function(){
     fotoPut({k:tgt,b64:b64,name:name,ts:Date.now()}).then(function(){
       marcarFotoFlag(tgt);
       toast("Foto guardada ✓"); refreshFotoUI(tgt);
-      subirFoto(name,b64).then(function(url){
-        if(!url) return;
-        if(tgt[0]==="B"){ db.collection("bienes").doc(tgt.slice(1)).update({fotoUrl:url}).catch(function(){}); }
-        else if(tgt[0]==="A" && curSes){ const it=curSes.items.find(function(x){return x.iid===tgt.slice(1);}); if(it) it.fotoUrl=url; }
-        else if(tgt[0]==="H"){ db.collection("hallazgos").doc(tgt.slice(1)).update({fotoUrl:url}).catch(function(){}); }
-        else if(tgt==="Lses" && curSes){ curSes.fotoUrl=url; }
+      // La de un bien o hallazgo va a la cola (js/envios.js), que reintenta hasta subirla.
+      if(tgt[0]==="B" || tgt[0]==="H") colaFoto(tgt, name);
+      else subirFoto(name,b64).then(function(url){
+        if(!url || !curSes) return;
+        if(tgt==="Lses") curSes.fotoUrl = url;
+        else { const it=curSes.items.find(function(x){return x.iid===tgt.slice(1);}); if(it) it.fotoUrl=url; }
       });
     }).catch(function(){ toast("No se pudo guardar la foto"); });
   });
@@ -2893,7 +2920,7 @@ function marcarFotoFlag(k){
   else if(k==="Lses" && curSes){ curSes.foto=1; }
 }
 function driveThumbUrl(u){ if(!u) return ""; var m=String(u).match(/[-\w]{25,}/); return m?("https://drive.google.com/thumbnail?id="+m[0]+"&sz=w160"):""; }
-    function refreshFotoUI(k){
+function refreshFotoUI(k){
   fotoGet(k).then(function(r){
     const btn=document.getElementById("fb_"+k), th=document.getElementById("th_"+k);
     // Se respeta la etiqueta propia del botón (p. ej. "Foto de la persona"); antes se perdía al refrescar.
@@ -2902,7 +2929,7 @@ function driveThumbUrl(u){ if(!u) return ""; var m=String(u).match(/[-\w]{25,}/)
     if(th){ if(r){ th.src="data:image/jpeg;base64,"+r.b64; th.style.display=""; } else th.style.display="none"; }
   });
 }
-function loadThumbs(){ document.querySelectorAll("[id^='fb_']").forEach(function(el){ refreshFotoUI(el.id.slice(3)); }); }
+function loadThumbs(cont){ (cont||document).querySelectorAll("[id^='fb_']").forEach(function(el){ refreshFotoUI(el.id.slice(3)); }); }
 let photoKey=null;
 function viewPhoto(k){ photoKey=k; fotoGet(k).then(function(r){ if(!r) return;
   document.getElementById("pmimg").src="data:image/jpeg;base64,"+r.b64;
@@ -3001,14 +3028,16 @@ function openMenu(){
   const sec = function(txt){ return '<div class="msec">'+txt+'</div>'; };
   document.getElementById("sheet").innerHTML =
     '<div class="grip"></div><h3>Menú</h3>'
-    +'<div class="fld"><label>'+icon('user',14)+' ¿Quién realiza el inventario? (se anota en cada bien)</label>'
-      +'<input id="byin" type="text" value="'+esc(META.by||"")+'" placeholder="Su nombre" oninput="META.by=this.value; saveMeta();"></div>'
+    + (META.by && !window.__menuNombre
+        ? '<div class="mquien">Anota como <b>'+esc(META.by)+'</b> <span class="moretog" onclick="window.__menuNombre=1;openMenu();window.__menuNombre=0">Cambiar</span></div>'
+        : '<div class="fld"><label>'+icon('user',14)+' ¿Quién realiza el inventario? (se anota en cada bien)</label><input id="byin" type="text" value="'+esc(META.by||"")+'" placeholder="Su nombre" oninput="META.by=this.value; saveMeta();"></div>')
 
     + sec("Revisar")
     +'<div class="mitem" onclick="abrirAvanceUbicacion()"><span class="ic">'+icon('mapPin',20)+'</span><div><b>Avance por ubicación</b><small>Cuánto falta por verificar en cada lugar</small></div></div>'
     /* Discrepancias no se repite aquí: se abre desde su tarjeta en el panel de inicio. */
     +'<div class="mitem" onclick="abrirActividadReciente()"><span class="ic">'+icon('clock',20)+'</span><div><b>Actividad reciente</b><small>Últimos movimientos de todos los bienes</small></div></div>'
     +'<div class="mitem" onclick="abrirAsistente()"><span class="ic">'+icon('chat',20)+'</span><div><b>Asistente del inventario</b><small>Pregunte cantidades, valores o listados en lenguaje natural</small></div></div>'
+    +'<div class="mitem" onclick="closeMenu();openHall()"><span class="ic">'+icon('camera',20)+'</span><div><b>Hallazgos</b><small>Bienes encontrados que no están en ninguna tarjeta</small></div></div>'
 
     /* Las opciones de esta sección las agrega js/herramientas-module.js. */
     + sec("Herramientas")
@@ -3019,10 +3048,15 @@ function openMenu(){
     +(puedeEditar()?'<div class="mitem" onclick="abrirCorregirNumero()"><span class="ic">'+icon('refreshCw',20)+'</span><div><b>Corregir número de un bien</b><small>Cuando un No. de bien quedó mal escrito</small></div></div>':'')
 
     + sec("Reportes")
+    +'<div class="mitem" onclick="abrirTrasladosAS400()"><span class="ic">'+icon('swap',20)+'</span><div><b>Traslados por operar en AS-400</b><small>Bienes que tiene alguien distinto al de su tarjeta oficial</small></div></div>'
     +'<div class="mitem" onclick="imprimirReporteEjecutivo()"><span class="ic">'+icon('clipboardCheck',20)+'</span><div><b>Reporte ejecutivo (PDF)</b><small>Resumen de una página: avance, diferencias y carga al AS-400</small></div></div>'
     +'<div class="mitem" onclick="generarExcel()"><span class="ic">'+icon('barChart',20)+'</span><div><b>Generar reporte en Excel</b><small>Resumen, bienes, discrepancias, tarjetas, personal, movimientos y hallazgos</small></div></div>'
     +'<div class="mitem" onclick="importarExcel()"><span class="ic">'+icon('upload',20)+'</span><div><b>Importar bienes nuevos desde Excel</b><small>Los crea como pendientes de asignar</small></div></div>'
     +(puedeEditar()?'<div class="mitem" onclick="abrirSyncAS400()"><span class="ic">'+icon('refreshCw',20)+'</span><div><b>Sincronizar con reporte AS-400</b><small>Asigna No. SICOIN y responsable oficial; no toca el avance</small></div></div>':'')
+
+    + sec("Respaldo y cierre")
+    +'<div class="mitem" onclick="abrirRespaldo()"><span class="ic">'+icon('shield',20)+'</span><div><b>Respaldo completo</b><small>Descargar todo en un archivo, o restaurarlo</small></div></div>'
+    +(puedeEditar()?'<div class="mitem" onclick="abrirCierre()"><span class="ic">'+icon('archive',20)+'</span><div><b>Cerrar auditoría y empezar otra</b><small>Guarda el resultado de este año y deja lista la siguiente</small></div></div>':'')
 
     + sec("Configuración")
     +'<div class="fld"><label>'+icon('mail',14)+' URL de Apps Script (correos y fotos a Drive)</label>'
@@ -3032,7 +3066,7 @@ function openMenu(){
 
     + sec("Cuenta")
     +'<div class="mitem" onclick="cerrarSesion()"><span class="ic">'+icon('logOut',20)+'</span><div><b>Cerrar sesión</b><small>'+esc(firebase.auth().currentUser?firebase.auth().currentUser.email:"")+'</small></div></div>'
-    +'<div class="note">Los datos viven en la nube (Firestore) y se sincronizan solos entre dispositivos, aunque cierre la app. No hace falta exportar nada para no perderlos.</div>';
+    +'<div class="note">Los datos viven en la nube y se sincronizan solos entre dispositivos. Aun así, descargue un respaldo cada semana (Respaldo y cierre).</div>';
   showSheet();
 }
 function verCodigoGS(){
@@ -3126,7 +3160,7 @@ function convertirNoUbicado(){
         tarjetaNuevaNumero:b.tarjetaNumero||"", responsableNuevo:b.responsable||"",
         existe:"NO", estado:b.estado||"", ubicacion:b.ubicacion||"",
         observaciones:'Se retiró la opción "NO UBICADO"; el bien pasó a NO',
-        fecha: firebase.firestore.FieldValue.serverTimestamp(), fechaTxt: today(), capturadoPor: META.by||"" });
+        fecha: firebase.firestore.FieldValue.serverTimestamp(), fechaTxt: today(), capturadoPor: META.by||"", cuenta: miCuenta() });
     });
     i++;
     batch.commit().then(next).catch(function(e){ toast("Error al actualizar: "+(e.message||e)); });

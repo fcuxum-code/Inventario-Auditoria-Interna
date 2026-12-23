@@ -314,6 +314,10 @@
       { h:"Foto", w:34, get:function(b){ return b.fotoUrl||""; } },
       { h:"Nota / revisar", w:24, get:function(b){ return b.notaDuplicado||""; } }
     ];
+    // Una columna por cada auditoría ya cerrada, para comparar con la actual.
+    (typeof auditoriasAnteriores==="function" ? auditoriasAnteriores() : []).forEach(function(p){
+      colsBienes.push({ h:"Auditoría "+p.replace(/_/g," "), w:20, get:function(b){ var a = b.auditorias && b.auditorias[p]; return a ? (a.existe||"Sin verificar")+(a.estado?" · "+a.estado:"") : ""; } });
+    });
     var bienesOrd = Object.values(BIENES).sort(function(a,b){
       var ra=(a.responsable||"").localeCompare(b.responsable||""); if(ra) return ra;
       return (a.codigo||"").localeCompare(b.codigo||"");

@@ -464,6 +464,7 @@
     vista.caso = null; pintar();
   };
   window.abTipo = function(id){ vista.tipo = id; pintar(); };
+  window.abNivel = function(){ return document.getElementById("abajas") ? 1 + (vista.caso ? 1 : 0) + (vista.tipo ? 1 : 0) : 0; };   // para el botón atrás
   window.abBuscar = function(v){
     vista.q = v || "";
     var cuerpo = document.querySelector("#abajas .gbody");

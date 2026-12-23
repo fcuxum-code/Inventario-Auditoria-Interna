@@ -6,36 +6,27 @@
   var norm=function(s){return (s||'').toString().normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();};
   var UBIC = ["Oficinas Centrales","Anexo C.C. z.4","Anexo Torre Café","Archivo General"];
 
-  var H={
-    cache:null,
-    getBienes:async function(force){
-      if(this.cache&&!force) return this.cache;
-      var snap=await firebase.firestore().collection('bienes').get();
-      this.cache=snap.docs.map(function(d){var o=d.data();o.id=d.id;return o;});
-      return this.cache;
-    },
-    byUbic:async function(u){var all=await this.getBienes();return all.filter(function(b){return (b.ubicacion||'')===u;});},
-    findByPerson:async function(q){
-      var all=await this.getBienes();var nq=norm(q);if(!nq)return [];
-      return all.filter(function(b){return norm(b.responsable).indexOf(nq)>=0||norm(b.colaborador).indexOf(nq)>=0||norm(b.observaciones).indexOf(nq)>=0||norm(b.tarjetaNumero).indexOf(nq)>=0||norm(b.tarjetaId).indexOf(nq)>=0;});
-    },
-    assignTarjeta:async function(ids,numero,responsable){
-      var db=firebase.firestore();numero=(numero||'').toString().trim();responsable=(responsable||'').toString().trim();
-      if(!numero) throw new Error('Falta el número de tarjeta');
-      var tref=db.collection('tarjetas').doc(numero);var tsnap=await tref.get();
-      var FV=firebase.firestore.FieldValue;
-      if(!tsnap.exists){await tref.set({numero:numero,activa:true,responsable:responsable||'',creada:FV.serverTimestamp(),actualizada:FV.serverTimestamp()},{merge:true});}
-      else if(responsable){await tref.set({responsable:responsable,actualizada:FV.serverTimestamp()},{merge:true});}
-      var done=0;
-      for(var i=0;i<ids.length;i+=400){
-        var batch=db.batch();
-        ids.slice(i,i+400).forEach(function(id){var ref=db.collection('bienes').doc(id);var upd={tarjetaId:numero,tarjetaNumero:numero};if(responsable)upd.responsable=responsable;batch.set(ref,upd,{merge:true});});
-        await batch.commit();done+=Math.min(400,ids.length-i);
-      }
-      this.cache=null;return done;
-    }
-  };
-  window.__HERR=H;
+  /* Trabajan con los datos vivos de la app. Antes hacían su propia copia de toda la base: gastaba
+     cientos de lecturas, no veía los cambios hechos después e incluía bienes dados de baja. */
+  function buscarPersona(q){
+    var nq=norm(q); if(!nq) return [];
+    return Object.values(BIENES).filter(function(b){ return [b.responsable,b.colaborador,b.observaciones,b.tarjetaNumero,b.tarjetaId].some(function(x){ return norm(x).indexOf(nq)>=0; }); });
+  }
+  /* Pone bienes en una tarjeta por su número y deja el movimiento de cada uno en el historial. */
+  function asignarTarjeta(ids,numero,responsable){
+    var tid=bienDocId(numero), t=TARJETAS[tid]||Object.values(TARJETAS).find(function(x){ return x.activa!==false && norm(x.numero)===norm(numero); });
+    var resp=responsable||(t&&t.responsable)||'';
+    if(!resp) return Promise.reject(new Error('Esa tarjeta es nueva: escriba también el responsable'));
+    var FV=firebase.firestore.FieldValue, sello=FV.serverTimestamp(), lote=loteLargo(), n=0; if(t) tid=t.id;
+    lote.set(db.collection('tarjetas').doc(tid), t?{responsable:resp,actualizada:sello}:{numero:numero,activa:true,responsable:resp,tipo:'INDIVIDUAL',creada:sello,actualizada:sello},{merge:true});
+    ids.forEach(function(id){
+      var b=BIENES[id]; if(!b) return; n++;
+      lote.update(db.collection('bienes').doc(id),{tarjetaId:tid,tarjetaNumero:numero,responsable:resp,tarjetaAnteriorNumero:b.tarjetaNumero||'',responsableAnterior:b.responsable||'',actualizado:sello});
+      lote.set(db.collection('movimientos').doc(),{codigo:b.codigo,tipoMovimiento:'REASIGNACION',tarjetaAnteriorNumero:b.tarjetaNumero||'',responsableAnterior:b.responsable||'',tarjetaNuevaNumero:numero,responsableNuevo:resp,
+        estado:b.estado||'',ubicacion:b.ubicacion||'',observaciones:'Asignación de tarjeta en lote',fecha:sello,fechaTxt:today(),capturadoPor:META.by||'',cuenta:miCuenta()});
+    });
+    return lote.commit().then(function(){ return n; });
+  }
 
   /* ---------- Ver bienes por ubicación ---------- */
   window.herrAbrirUbicacion=function(){
@@ -44,7 +35,6 @@
       +'<div style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0">'
       + UBIC.map(function(u){ return '<button type="button" class="herrUbicBtn btn" style="flex:0 0 auto;padding:9px 14px" data-u="'+u.replace(/"/g,'&quot;')+'">'+u+'</button>'; }).join('')
       +'</div>'
-      +'<div id="herrUbicResult"></div>'
       +'<button class="act o" onclick="closeMenu()">Cerrar</button>';
     document.getElementById('sheet').innerHTML=h;
     showSheet();
@@ -52,16 +42,10 @@
       btn.addEventListener('click', function(){ herrVerUbicacion(btn.dataset.u); });
     });
   };
-  window.herrVerUbicacion=async function(u){
-    var box=document.getElementById('herrUbicResult'); if(!box) return;
-    box.innerHTML='<div class="hint">Cargando…</div>';
-    var list=await H.byUbic(u);
-    if(!list.length){ box.innerHTML='<div class="hint">'+esc(u)+'</div>'+emptyState('Sin bienes en esta ubicación'); return; }
-    box.innerHTML='<div class="hint">'+esc(u)+' · '+list.length+' bien(es)</div>'
-      + list.map(function(b){
-          return '<div class="tlist-item"><div><b>'+esc(b.id)+'</b><small>'+esc((b.descripcion||'').slice(0,50))+' · '+esc(b.responsable||'—')+'</small></div>'
-            +'<span style="color:#8A929C;font-size:12px;flex:none">Tarj. '+esc(b.tarjetaNumero||'—')+'</span></div>';
-        }).join('');
+  // Se abre como filtro de la búsqueda: las mismas tarjetas de siempre, con todas sus acciones.
+  window.herrVerUbicacion=function(u){
+    closeMenu(); mode.view='home'; mode.q=''; document.getElementById('search').value='';
+    resetFiltrosBusqueda(); searchFiltros.ubic=u; mostrarFiltros=true; render(); window.scrollTo(0,0);
   };
 
   /* ---------- Asignar tarjeta en lote ---------- */
@@ -74,7 +58,7 @@
       +'<div id="herrPersResult" style="margin-top:8px"></div>'
       +'<div id="herrPersAssign" style="display:none;border-top:1px solid var(--linea);padding-top:10px;margin-top:10px">'
         +'<label>No. de tarjeta *</label><input id="herrAsgNum" type="text" style="width:100%;padding:10px;border:1.4px solid var(--linea);border-radius:9px;margin-bottom:8px">'
-        +'<label>Responsable (opcional)</label><input id="herrAsgResp" type="text" style="width:100%;padding:10px;border:1.4px solid var(--linea);border-radius:9px;margin-bottom:10px">'
+        +'<label>Responsable</label><input id="herrAsgResp" type="text" style="width:100%;padding:10px;border:1.4px solid var(--linea);border-radius:9px;margin-bottom:10px">'
         +'<button class="act g" onclick="herrConfirmarLote()">Asignar a seleccionados</button>'
         +'<div id="herrAsgMsg" style="margin-top:8px;font-weight:600;font-size:13px"></div>'
       +'</div>'
@@ -86,13 +70,12 @@
       if(q){ q.focus(); q.addEventListener('keydown',function(e){ if(e.key==='Enter') herrBuscarLote(); }); }
     },150);
   };
-  window.herrBuscarLote=async function(){
+  window.herrBuscarLote=function(){
     var q=document.getElementById('herrPersQ').value;
     var box=document.getElementById('herrPersResult');
     var asg=document.getElementById('herrPersAssign');
     if(!q.trim()){ box.innerHTML='<div class="hint">Escribe un nombre o número.</div>'; asg.style.display='none'; return; }
-    box.innerHTML='<div class="hint">Buscando…</div>';
-    var list=await H.findByPerson(q);
+    var list=buscarPersona(q);
     if(!list.length){ box.innerHTML=emptyState('Sin resultados'); asg.style.display='none'; return; }
     box.innerHTML='<div class="hint">'+list.length+' bien(es) encontrados</div>'
       +'<label style="display:flex;align-items:center;gap:6px;font-size:13px;margin:4px 0 8px"><input type="checkbox" id="herrSelAll" checked> Seleccionar todos</label>'
@@ -119,7 +102,7 @@
     if(!confirm('¿Asignar la tarjeta '+num+' a '+ids.length+' bien(es)?')) return;
     msg.style.color='var(--gris)'; msg.textContent='Asignando…';
     try{
-      var n=await H.assignTarjeta(ids,num,resp);
+      var n=await asignarTarjeta(ids,num,resp);
       msg.style.color='var(--verde)'; msg.textContent='✓ Tarjeta '+num+' asignada a '+n+' bien(es).';
       herrBuscarLote();
     }catch(e){ msg.style.color='var(--rojo)'; msg.textContent='Error: '+e.message; }

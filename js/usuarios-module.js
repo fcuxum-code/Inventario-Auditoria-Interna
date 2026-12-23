@@ -21,6 +21,7 @@
   window.abrirUsuarios = function(){
     if(typeof requiereEdicion==='function' && !requiereEdicion()) return;
     var h = '<div class="grip"></div><h3>Usuarios y permisos</h3>'
+      + '<div id="usrProt"></div>'
       + '<div class="note">Editor: puede ver y modificar todo, igual que hoy. Lector: puede entrar y ver todo, pero no puede marcar bienes, tomar fotos, ni guardar cambios de ningún tipo.</div>'
       + '<div id="usrList"><div class="hint">Cargando…</div></div>'
       + '<div style="border-top:1px solid var(--linea);margin-top:14px;padding-top:12px">'
@@ -39,7 +40,25 @@
     document.getElementById('sheet').innerHTML = h;
     showSheet();
     window.__usrRolNuevo = 'editor';
+    pintarProteccion();
     usrCargarLista();
+  };
+
+  /* Con las reglas anteriores, una cuenta que no estuviera en la lista entraba como Editor: cualquiera
+     que se creara una cuenta podía cambiar datos. Las reglas nuevas solo dejan entrar a los de la lista.
+     Para que nadie se quede fuera por accidente, no se entregan hasta que la propia cuenta esté en ella. */
+  function pintarProteccion(){
+    var box = document.getElementById('usrProt'); if(!box) return;
+    box.innerHTML = MI_REGISTRO
+      ? '<div class="syncbox ok"><b>Su cuenta está registrada.</b><small>Confirme abajo que estén todas las personas que usan la app y luego publique las reglas de seguridad. Quien no esté en la lista dejará de tener acceso.</small></div>'
+      : '<div class="syncbox warn"><b>Su cuenta ('+esc(miCuenta())+') no está en la lista de usuarios.</b><small>Regístrela antes de publicar las reglas de seguridad, para no quedarse sin acceso.</small>'
+        + '<button class="act p" onclick="usrRegistrarme()">Registrar mi cuenta como Editor</button></div>';
+  }
+  window.usrRegistrarme = function(){
+    var u = firebase.auth().currentUser; if(!u || !requiereEdicion()) return;
+    db().collection('usuarios').doc(u.uid).set({ email:u.email||'', rol:'editor', creado:firebase.firestore.FieldValue.serverTimestamp(), creadoPor:META.by||u.email||'' }, {merge:true})
+      .then(function(){ MI_REGISTRO = true; MI_ROL = 'editor'; toast('Su cuenta quedó registrada ✓'); pintarProteccion(); usrCargarLista(); })
+      .catch(function(e){ toast('No se pudo registrar: '+(e.message||e)); });
   };
 
   window.usrElegirRol = function(rol){
@@ -53,7 +72,7 @@
     var box = document.getElementById('usrList'); if(!box) return;
     db().collection('usuarios').get().then(function(snap){
       if(snap.empty){
-        box.innerHTML = '<div class="hint">Todavía no hay usuarios con rol asignado. Cualquier cuenta creada antes de esto se trata como Editor.</div>';
+        box.innerHTML = '<div class="hint">Todavía no hay nadie en la lista. Registre su cuenta y agregue a las demás personas.</div>';
         return;
       }
       var rows = [];
@@ -113,52 +132,54 @@
 '  match /databases/{database}/documents {\n'+
 '\n'+
 '    function autenticado() { return request.auth != null; }\n'+
+'    // Solo entra quien está en la lista de usuarios (Usuarios y permisos).\n'+
+'    function registrado() {\n'+
+'      return autenticado() && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid));\n'+
+'    }\n'+
 '    function esEditor() {\n'+
-'      return autenticado() && (\n'+
-'        !exists(/databases/$(database)/documents/usuarios/$(request.auth.uid))\n'+
-'        || get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.rol == \'editor\'\n'+
-'      );\n'+
+'      return registrado() && get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.rol == \'editor\';\n'+
 '    }\n'+
 '\n'+
 '    match /usuarios/{uid} {\n'+
-'      allow read: if autenticado();\n'+
+'      allow read: if registrado() || (autenticado() && request.auth.uid == uid);\n'+
 '      allow write: if esEditor();\n'+
 '    }\n'+
 '    match /bienes/{id} {\n'+
-'      allow read: if autenticado();\n'+
+'      allow read: if registrado();\n'+
 '      allow write: if esEditor();\n'+
 '    }\n'+
 '    match /tarjetas/{id} {\n'+
-'      allow read: if autenticado();\n'+
+'      allow read: if registrado();\n'+
 '      allow write: if esEditor();\n'+
 '    }\n'+
 '    match /hallazgos/{id} {\n'+
-'      allow read: if autenticado();\n'+
+'      allow read: if registrado();\n'+
 '      allow write: if esEditor();\n'+
 '    }\n'+
 '    match /movimientos/{id} {\n'+
-'      allow read: if autenticado();\n'+
+'      allow read: if registrado();\n'+
 '      allow write: if esEditor();\n'+
 '    }\n'+
 '    match /personal/{id} {\n'+
-'      allow read: if autenticado();\n'+
+'      allow read: if registrado();\n'+
 '      allow write: if esEditor();\n'+
 '    }\n'+
 '    match /personalFoto/{id} {\n'+
-'      allow read: if autenticado();\n'+
+'      allow read: if registrado();\n'+
 '      allow write: if esEditor();\n'+
 '    }\n'+
 '    // Presencia: cada quien escribe SOLO su propia señal; todos los autenticados la leen.\n'+
 '    match /presencia/{uid} {\n'+
-'      allow read: if autenticado();\n'+
-'      allow write: if autenticado() && request.auth.uid == uid;\n'+
+'      allow read: if registrado();\n'+
+'      allow write: if registrado() && request.auth.uid == uid;\n'+
 '    }\n'+
 '  }\n'+
 '}\n';
 
   window.verReglasFirestore = function(){
+    if(!MI_REGISTRO){ toast('Primero registre su propia cuenta'); abrirUsuarios(); return; }
     document.getElementById('sheet').innerHTML = '<div class="grip"></div><h3>Reglas de seguridad de Firestore</h3>'
-      + '<div class="note b">Esto es lo que de verdad bloquea a un "Lector" a nivel de servidor, no solo en la pantalla. Cópielo y péguelo en Firebase Console → Firestore Database → Reglas → Publicar. Sin este paso, el rol "Lector" solo esconde botones en la app.</div>'
+      + '<div class="note b"><b>Solo entrarán las cuentas de la lista de usuarios.</b> Revise antes que estén todas. Cópielas y péguelas en Firebase Console → Firestore Database → Reglas → Publicar. Sin este paso, la protección es solo de pantalla.</div>'
       + '<button class="act p" onclick="copyReglasFirestore()">Copiar reglas</button>'
       + '<textarea class="csv" style="height:280px" onclick="this.select()">'+esc(REGLAS_FIRESTORE)+'</textarea>'
       + '<button class="act q" onclick="abrirUsuarios()">‹ Volver</button>';

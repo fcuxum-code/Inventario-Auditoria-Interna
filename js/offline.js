@@ -41,7 +41,7 @@
     } else {
       // El indicador del encabezado solo cambiaba al PERDER la señal; si la app se abría
       // ya sin conexión seguía diciendo "Sincronizado", que era falso.
-      if(typeof setSync === "function") setSync("off","Sin conexión");
+      if(typeof nubePintar === "function") nubePintar();
       mostrarAviso("av-off",
         ic("alertTriangle",16) +
         '<div><b>Sin conexión</b><small>Puede seguir trabajando: lo que marque se guarda en este teléfono y se sube solo al volver la señal.</small></div>');

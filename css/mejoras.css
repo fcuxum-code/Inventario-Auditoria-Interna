@@ -1,0 +1,119 @@
+/* ===== Pantallas de la versión 85: inicio "Qué sigue", escáner, mover, traslados, respaldo y menú =====
+   Todo con los colores del tema (css/tema.css), así que sirve igual en claro y en oscuro. */
+button{ -webkit-tap-highlight-color:transparent; }
+
+/* ---- Barra inferior: Escanear al centro ---- */
+#fabbar{ align-items:flex-end; }
+#fabbar button{ background:transparent !important; color:var(--gris) !important; box-shadow:none !important; min-width:0; padding:8px 2px !important; font-size:11.5px !important; }
+#fabbar button.fb-scan{ background:var(--azul2) !important; color:#fff !important; padding:10px 4px 9px !important; border-radius:16px !important; margin-top:-14px; box-shadow:0 6px 16px rgba(31,56,100,.32) !important; }
+
+/* ---- Inicio: qué sigue ---- */
+.sigue{ background:var(--card); border:1px solid var(--linea); border-radius:16px; overflow:hidden; margin-bottom:12px; box-shadow:var(--shadow-sm); }
+.siguet{ padding:13px 16px 8px; font-size:16px; font-weight:800; color:var(--titulo); }
+.siguer{ display:flex; align-items:center; gap:12px; width:100%; padding:11px 14px 11px 16px; border:0; border-top:1px solid var(--linea); background:transparent; color:var(--ink); text-align:left; cursor:pointer; }
+.siguer:active{ background:var(--hoverbg); }
+.siguei{ flex:none; width:38px; height:38px; border-radius:11px; display:grid; place-items:center; color:var(--azul2); background:color-mix(in srgb,var(--azul2) 12%,transparent); }
+.siguex{ flex:1; min-width:0; }
+.siguex b{ display:block; font-size:14.5px; font-weight:700; line-height:1.25; overflow-wrap:anywhere; }
+.siguex small{ display:block; font-size:12.5px; color:var(--gris2); margin-top:2px; line-height:1.3; }
+.siguev{ color:var(--chev); font-size:20px; }
+.siguer.prin .siguei{ background:var(--azul2); color:#fff; }
+.siguer.urg{ background:var(--naranjabg); } .siguer.urg .siguei{ background:var(--naranja); color:#fff; } .siguer.urg small{ color:var(--gris); }
+.siguer.mal .siguei{ color:var(--rojo); background:var(--rojobg); }
+.siguemas{ width:100%; border:0; border-top:1px solid var(--linea); background:transparent; color:var(--azul2); font-weight:700; font-size:13.5px; padding:12px; min-height:44px; cursor:pointer; }
+.siguenada{ display:flex; align-items:center; padding:6px 16px 16px; color:var(--verde); font-weight:700; font-size:14px; }
+
+.cifras{ display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px; }
+.cifras > div{ background:var(--card); border:1px solid var(--linea); border-radius:14px; padding:11px 13px; min-width:0; }
+.cifras small{ display:block; font-size:11.5px; color:var(--gris2); line-height:1.3; }
+.cifras b{ display:block; font-size:17px; font-weight:800; color:var(--titulo); margin:3px 0 2px; font-variant-numeric:tabular-nums; }
+.cifras .locbarwrap{ margin-top:7px; }
+.homefilters .fp{ white-space:nowrap; }
+.catfila{ display:flex; gap:7px; overflow-x:auto; margin:0 -14px 12px; padding:0 14px 4px; scrollbar-width:none; }
+.catfila::-webkit-scrollbar{ display:none; }
+.catfila span{ flex:none; display:flex; align-items:center; min-height:38px; padding:0 13px; border-radius:19px; border:1px solid var(--linea); background:var(--card); font-size:12.5px; color:var(--gris); cursor:pointer; }
+.catfila b{ color:var(--naranja); margin-right:5px; font-size:14px; }
+.prow.fuera{ border-color:var(--rojob) !important; background:var(--rojobg) !important; }
+
+/* ---- Ficha de persona y elegir varios ---- */
+.acc2{ display:grid; grid-template-columns:1fr 1fr; gap:9px; margin-bottom:12px; }
+.acc2 .act{ margin:0; font-size:13.5px; padding:12px 8px; }
+.ofbar.elige{ flex-wrap:wrap; gap:8px 12px; }
+.ofbar.elige .moretog{ margin:0; min-height:32px; display:inline-flex; align-items:center; }
+.ofbar.elige .moretog:first-of-type{ margin-left:auto; }
+.ofbar-acc{ display:flex; gap:8px; width:100%; } .ofbar-acc .ofbar-go{ flex:1; justify-content:center; }
+.ofbar-go:disabled{ opacity:.6; }
+.colab-badge{ display:inline-flex; align-items:center; margin:6px 0 2px; padding:5px 10px; border-radius:9px; font-size:12.5px; font-weight:600; color:var(--azul2); background:color-mix(in srgb,var(--azul2) 10%,transparent); }
+/* Con "Deshacer" va arriba: abajo tapaba los botones de lo que se estuviera haciendo. */
+.toast.conaccion{ display:flex; align-items:center; justify-content:space-between; gap:14px; pointer-events:auto; bottom:auto; top:calc(78px + env(safe-area-inset-top));
+  left:14px; right:14px; max-width:520px; margin-inline:auto; transform:none; text-align:left; border-radius:14px; }
+.toastbtn{ border:0; background:transparent; color:#8fd0ff; font-weight:800; font-size:14px; padding:8px 4px; cursor:pointer; }
+
+/* ---- Nueva toma ---- */
+.sestop{ display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
+.sestop .backbtn{ margin:0; }
+.sesopc > summary{ list-style:none; cursor:pointer; font-weight:700; font-size:14.5px; color:var(--titulo); display:flex; justify-content:space-between; align-items:center; gap:10px; min-height:30px; }
+.sesopc > summary::-webkit-details-marker{ display:none; }
+.sesopc > summary small{ color:var(--gris2); font-weight:600; font-size:12px; text-align:right; }
+.sesopc > summary::after{ content:"›"; color:var(--chev); font-size:20px; transform:rotate(90deg); }
+.sesopc[open] > summary::after{ transform:rotate(-90deg); }
+
+/* ---- Escáner ---- */
+#escaner{ position:fixed; inset:0; z-index:90; display:flex; flex-direction:column; background:#0b1120; color:#fff; }
+.esctop{ display:flex; align-items:center; gap:12px; padding:calc(10px + env(safe-area-inset-top)) 12px 10px; background:#0b1120; }
+.esctop .mrx{ background:rgba(255,255,255,.14); color:#fff; border:0; border-radius:12px; width:44px; height:44px; display:grid; place-items:center; flex:none; }
+.esctop .mrx.on{ background:#f4c542; color:#1b1b1b; }
+.esctit{ flex:1; min-width:0; } .esctit b{ display:block; font-size:15.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .esctit small{ color:#aebbd3; font-size:12.5px; }
+.escvid{ position:relative; flex:1; min-height:160px; overflow:hidden; background:#000; }
+.escvid video{ position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+.escmarco{ position:absolute; left:50%; top:50%; width:min(62vw,250px); aspect-ratio:1; transform:translate(-50%,-50%); border:3px solid rgba(255,255,255,.92); border-radius:22px; box-shadow:0 0 0 100vmax rgba(5,10,20,.42); }
+.escmsg{ position:absolute; left:20px; right:20px; bottom:16px; text-align:center; font-size:14px; line-height:1.45; background:rgba(5,10,20,.82); padding:11px 14px; border-radius:12px; }
+.escpie{ background:var(--fondo); color:var(--ink); padding:12px 14px calc(12px + env(safe-area-inset-bottom)); border-radius:18px 18px 0 0; margin-top:-16px; position:relative; max-height:62vh; overflow:auto; }
+.escres{ background:var(--card); border:1px solid var(--linea); border-left:5px solid var(--azul2); border-radius:13px; padding:11px 13px; margin-bottom:10px; }
+.escres b{ font-size:18px; } .escres span{ display:block; font-size:14px; margin-top:2px; } .escres small{ display:block; color:var(--gris); font-size:13px; margin-top:3px; }
+.escres.ok{ border-left-color:var(--verde); } .escres.ok small{ color:var(--verde); font-weight:700; }
+.escres.ojo{ border-left-color:var(--naranja); } .escres.ojo small{ color:var(--naranja); font-weight:700; }
+.escres.mal{ border-left-color:var(--rojo); } .escres.mal small{ color:var(--rojo); font-weight:700; }
+.escacc, .escest{ display:flex; gap:7px; margin-top:10px; flex-wrap:wrap; }
+.escacc button, .escest button{ flex:1 1 auto; min-height:46px; padding:0 12px; border-radius:11px; border:1.5px solid var(--linea); background:var(--card); color:var(--ink); font-weight:700; font-size:14px; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; }
+.escacc button.p{ background:var(--verde); border-color:var(--verde); color:#fff; flex-basis:100%; }
+.escest button{ flex:1 1 0; padding:0 4px; font-size:13px; } .escest button.sel{ background:var(--azul2); border-color:var(--azul2); color:#fff; }
+.escman{ display:flex; gap:8px; } .escman input{ flex:1; min-width:0; height:48px; border:1.5px solid var(--linea); border-radius:12px; padding:0 14px; font-size:16px; background:var(--card); color:var(--ink); }
+.escman button{ border:0; border-radius:12px; padding:0 18px; background:var(--azul2); color:#fff; font-weight:700; font-size:14.5px; }
+
+/* ---- Traslados AS-400 ---- */
+.tras{ border:1px solid var(--linea); border-radius:14px; margin:12px 0; overflow:hidden; }
+.trasde{ display:grid; grid-template-columns:24px 1fr auto; gap:8px; align-items:baseline; padding:9px 13px; font-size:13.5px; }
+.trasde small{ color:var(--gris2); } .trasde span{ color:var(--gris); font-variant-numeric:tabular-nums; } .trasde.a{ padding-top:0; } .trasde.a b{ color:var(--verde); }
+.trasb{ border-top:1px solid var(--linea); padding:8px 13px; font-size:12.5px; color:var(--gris); line-height:1.65; max-height:180px; overflow:auto; } .trasb b{ color:var(--ink); }
+.trasacc{ display:flex; justify-content:space-between; gap:10px; padding:4px 13px; border-top:1px solid var(--linea); } .trasacc .moretog{ min-height:40px; display:inline-flex; align-items:center; gap:4px; }
+
+/* ---- Respaldo ---- */
+.resptab{ width:100%; border-collapse:collapse; font-size:13px; margin:12px 0 6px; } .resptab th{ font-size:11.5px; color:var(--gris2); font-weight:600; text-align:right; padding:4px 6px; }
+.resptab td{ border-top:1px solid var(--linea); padding:8px 6px; text-align:right; font-variant-numeric:tabular-nums; } .resptab td:first-child{ text-align:left; }
+
+/* ---- Menú ---- */
+.mquien{ font-size:13.5px; color:var(--gris); margin:-4px 0 10px; }
+.mrap{ display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:12px 0 14px; }
+.mrap button{ display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; min-height:76px; padding:8px 4px; border:1px solid var(--linea); border-radius:14px; background:var(--card); color:var(--azul2); cursor:pointer; }
+.mrap span{ color:var(--ink); font-size:12.5px; font-weight:600; line-height:1.2; text-align:center; }
+.mgrp{ border-top:1px solid var(--linea); }
+.mgrp > summary{ list-style:none; cursor:pointer; display:flex; align-items:center; gap:8px; min-height:50px; padding:0 4px; font-weight:700; font-size:15px; color:var(--titulo); }
+.mgrp > summary::-webkit-details-marker{ display:none; }
+.mgrp > summary small{ color:var(--gris2); font-weight:600; font-size:12.5px; } .mgrp > summary::after{ content:"›"; margin-left:auto; color:var(--chev); font-size:21px; transform:rotate(90deg); transition:transform .15s; }
+.mgrp[open] > summary::after{ transform:rotate(-90deg); } .mgrp[open]{ padding-bottom:8px; }
+@media (prefers-reduced-motion:reduce){ .mgrp > summary::after{ transition:none; } }
+@media (min-width:700px){ #escaner{ align-items:stretch; } .escpie{ width:min(560px,100%); margin-inline:auto; border-radius:18px; } }
+.homefilters{ flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; } .homefilters::-webkit-scrollbar{ display:none; } .homefilters .fp{ flex:1 0 auto; padding-inline:13px; }
+
+/* ---- Oscuro: botones y títulos que quedaban con poco contraste ---- */
+:root{ --btn-verde:#2E7D32; --btn-naranja:#B5651D; }
+:root[data-theme="dark"]{ --btn-verde:#2c8238; --btn-naranja:#a8611f; }
+@media (prefers-color-scheme:dark){ :root:not([data-theme="light"]){ --btn-verde:#2c8238; --btn-naranja:#a8611f; } }
+.act.g, .ofbar-go, .escacc button.p, .btn.b-si.sel{ background:var(--btn-verde) !important; border-color:var(--btn-verde) !important; color:#fff !important; }
+.act.n, .ofbar-go.desasig{ background:var(--btn-naranja) !important; border-color:var(--btn-naranja) !important; color:#fff !important; }
+.ofbar-go.baja{ background:#b4232f !important; }
+#sheet h3{ color:var(--titulo); }
+#__searchMic, .__voiceMic{ background:var(--card) !important; border-color:var(--linea) !important; color:var(--azul2) !important; }
+.novlista{ margin:4px 0 8px; } .novlista > div{ display:flex; gap:12px; align-items:flex-start; padding:10px 0; border-top:1px solid var(--linea); } .novlista .siguei{ width:36px; height:36px; }
+.novlista b{ display:block; font-size:14.5px; } .novlista small{ font-size:13px; color:var(--gris); line-height:1.4; }

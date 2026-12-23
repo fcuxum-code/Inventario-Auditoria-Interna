@@ -218,6 +218,7 @@
   };
   window.guiasAbrirProc = function(id){ vista.proc = id; pintar(); window.scrollTo(0,0); };
   window.guiasVolver = function(){ vista.proc = null; pintar(); };
+  window.guiasNivel = function(){ return document.getElementById("guias") ? (vista.proc ? 2 : 1) : 0; };   // para el botón atrás
   window.guiasBuscar = function(v){
     vista.q = v || "";
     var cuerpo = document.querySelector("#guias .gbody");
