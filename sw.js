@@ -13,7 +13,7 @@
      modo sin conexión y encolar sus peticiones aquí solo estorbaría.
    El nombre del caché lleva versión: al cambiarla se borra el anterior. */
 
-var VERSION = "v85";
+var VERSION = "v86";
 var CACHE = "inventario-ai-" + VERSION;
 
 // Rutas relativas para que funcione sin importar la carpeta donde se publique.
@@ -33,6 +33,7 @@ var APP_SHELL = [
   "./js/app.js",
   "./js/envios.js",
   "./js/mover.js",
+  "./js/asignar.js",
   "./js/escaner.js",
   "./js/traslados.js",
   "./js/respaldo.js",

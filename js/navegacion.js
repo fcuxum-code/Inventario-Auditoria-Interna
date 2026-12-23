@@ -16,10 +16,12 @@
   /* De abajo hacia arriba. 'abierto' mira la pantalla; 'cerrar' es lo mismo que haría su botón. */
   var NIVELES = [
     { id:"vista",      abierto:function(){ return mode.view!=="home" || hay("#view #perList, #view .per-form"); }, cerrar:function(){ mode.view==="ses" ? cancelSession() : goHome(); } },
-    { id:"elegir",     abierto:function(){ return !!eligeModo && !buscando(); },     cerrar:function(){ eligeCancelar(); } },
+    { id:"elegir",     abierto:function(){ return !!eligeModo && eligeModo!=="BUSCA" && !buscando(); }, cerrar:function(){ eligeCancelar(); } },
     { id:"perficha",   abierto:function(){ return hay("#view .per-form"); },          cerrar:function(){ openPersonal(); } },
     { id:"busqueda",   abierto:buscando, cerrar:function(){
         $("search").value = ""; mode.q = ""; resetFiltrosBusqueda(); window.__oficioReset(); render(); } },
+    { id:"elegirbusca", abierto:function(){ return eligeModo==="BUSCA"; },             cerrar:function(){ eligeCancelar(); } },
+    { id:"asignar",    abierto:function(){ return !!$("asignar"); },                  cerrar:function(){ asignarCerrar(); } },
     { id:"modorapido", abierto:function(){ return !!$("mrap"); },                     cerrar:function(){ mrCerrar(); } },
     { id:"escaner",    abierto:function(){ return !!$("escaner"); },                  cerrar:function(){ cerrarEscaner(); } },
     { id:"guias",      abierto:function(){ return guiasNivel()>=1; },                 cerrar:function(){ guiasCerrar(); } },

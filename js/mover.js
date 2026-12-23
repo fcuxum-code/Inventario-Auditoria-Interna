@@ -5,7 +5,7 @@
 (function(){
   "use strict";
   var M = null;   // { ids, destino, ubic, verif, alTerminar }
-  var CAMPOS = ["tarjetaId","tarjetaNumero","responsable","tarjetaAnteriorNumero","responsableAnterior","ubicacion","existe","estado","fechaVerificacion","verificadoPor","colaborador"];
+  var CAMPOS = ["tarjetaId","tarjetaNumero","responsable","tarjetaAnteriorNumero","responsableAnterior","ubicacion","existe","estado","fechaVerificacion","verificadoPor","colaborador","esNuevo"];
   function hoja(){ return document.getElementById("sheet"); }
   function plural(n){ return n+(n===1?" bien":" bienes"); }
 
@@ -19,6 +19,9 @@
     });
     return lista.filter(function(d){ return d.nombre; }).sort(function(a,b){ return a.nombre.localeCompare(b.nombre); });
   }
+  window.moverDestinos = destinos;
+  // Con la persona ya elegida (js/asignar.js). destino.id vacío = se le crea tarjeta provisional.
+  window.moverA = function(ids, destino, opc){ if(requiereEdicion()) ejecutar(Object.assign({ ids:ids, destino:destino, verif:true, ubic:null }, opc||{})); };
   window.moverBienes = function(ids, opc){
     if(!requiereEdicion()) return;
     ids = ids.filter(function(id){ return BIENES[id]; });
@@ -94,6 +97,7 @@
       if(m.ubic) upd.ubicacion = m.ubic;
       // "Lo usa" se refería a alguien del lugar anterior; si era el mismo responsable ya no aplica.
       if(b.colaborador && (normNombre(b.colaborador)===normNombre(b.responsable) || normNombre(b.colaborador)===normNombre(d.nombre))) upd.colaborador = "";
+      if(b.esNuevo) upd.esNuevo = false;   // ya tiene dueño: deja de ser "nuevo", igual que en Nueva toma
       if(m.verif){ upd.existe = "SÍ"; upd.fechaVerificacion = today(); upd.verificadoPor = META.by||""; } else upd.existe = "";
       lote.update(db.collection("bienes").doc(id), upd);
       var ref = db.collection("movimientos").doc(); movs.push(ref);
@@ -104,11 +108,11 @@
     if(!previos.length){ toast("Ya los tiene esa persona"); return; }
     if(typeof eligeModo!=="undefined"){ eligeModo = null; eligeSel.clear(); }
     lote.commit().then(function(){
-      toastAccion(plural(previos.length)+' con '+d.nombre+' ✓', "Deshacer", function(){ deshacer(previos, movs, tarjetaNueva); });
-      render(); if(m.alTerminar) m.alTerminar();
-    }).catch(function(e){ toast("No se pudo mover: "+(e.message||e)); });
+      toastAccion(plural(previos.length)+' con '+d.nombre+' ✓', "Deshacer", function(){ deshacer(previos, movs, tarjetaNueva, m.alDeshacer); });
+      render(); if(m.alTerminar) m.alTerminar(tid);
+    }).catch(function(e){ if(m.alFallar) m.alFallar(); toast("No se pudo mover: "+(e.message||e)); });
   }
-  function deshacer(previos, movs, tarjetaNueva){
+  function deshacer(previos, movs, tarjetaNueva, alDeshacer){
     var FV = firebase.firestore.FieldValue, lote = loteLargo();
     previos.forEach(function(p){
       var upd = { actualizado: p.b.actualizado || FV.serverTimestamp() };
@@ -117,6 +121,6 @@
     });
     movs.forEach(function(r){ lote.delete(r); });
     if(tarjetaNueva) lote.delete(db.collection("tarjetas").doc(tarjetaNueva));
-    lote.commit().then(function(){ toast("Listo: quedó como estaba"); render(); }).catch(function(){ toast("No se pudo deshacer"); });
+    lote.commit().then(function(){ toast("Listo: quedó como estaba"); render(); if(alDeshacer) alDeshacer(); }).catch(function(){ toast("No se pudo deshacer"); });
   }
 })();

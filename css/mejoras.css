@@ -117,3 +117,30 @@ button{ -webkit-tap-highlight-color:transparent; }
 #__searchMic, .__voiceMic{ background:var(--card) !important; border-color:var(--linea) !important; color:var(--azul2) !important; }
 .novlista{ margin:4px 0 8px; } .novlista > div{ display:flex; gap:12px; align-items:flex-start; padding:10px 0; border-top:1px solid var(--linea); } .novlista .siguei{ width:36px; height:36px; }
 .novlista b{ display:block; font-size:14.5px; } .novlista small{ font-size:13px; color:var(--gris); line-height:1.4; }
+
+/* ---- Filtros: dos por renglón y resaltados los que están puestos ---- */
+.filtrobar:not(.oculto){ display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; }
+.filtrobar select{ width:100%; min-width:0; min-height:42px; font-size:13px; text-overflow:ellipsis; }
+.filtrobar select.on{ border-color:var(--azul2) !important; background:color-mix(in srgb,var(--azul2) 12%,var(--card)) !important; font-weight:700; }
+.filtrobar .moretog{ align-self:center; min-height:36px; display:inline-flex; align-items:center; gap:5px; }
+.filtrobar.pocos select.mas:not(.on){ display:none; }
+.catt{ font-size:12.5px; font-weight:700; color:var(--gris); margin:0 2px 7px; }
+
+/* ---- Asignar uno por uno ---- */
+#asignar{ position:fixed; inset:0; z-index:90; display:flex; flex-direction:column; background:var(--fondo); color:var(--ink); }
+#asignar .esctop{ color:#fff; background:linear-gradient(160deg,var(--azul2),var(--azul)); }
+.asgsalta{ border:0; background:rgba(255,255,255,.16); color:#fff; font-weight:700; font-size:14px; border-radius:12px; min-height:44px; padding:0 14px; }
+.asgcuerpo{ flex:1; overflow:auto; padding:14px 16px 20px; width:100%; max-width:640px; margin-inline:auto; }
+.asgid{ display:flex; align-items:baseline; gap:8px; } .asgid b{ font-size:22px; font-weight:800; } .asgid small{ color:var(--gris2); font-weight:600; font-size:13.5px; } .asgid span{ margin-left:auto; font-weight:700; color:var(--teal); }
+.asgfecha{ font-size:13px; color:var(--gris); margin-top:2px; }
+.asgfoto{ display:flex; align-items:center; gap:12px; margin:12px 0; flex-wrap:wrap; } .asgfoto .fotobtn{ flex:1; min-height:56px; font-size:16px; justify-content:center; display:inline-flex; align-items:center; gap:8px; border-radius:13px; } .asgfoto .thumb{ width:76px; height:76px; border-radius:12px; object-fit:cover; }
+.asgc{ display:block; margin-bottom:10px; } .asgc span, .asgt{ display:block; font-size:12.5px; font-weight:700; color:var(--gris); margin-bottom:4px; } .asgt{ margin-top:12px; }
+.asgc input{ width:100%; min-height:46px; padding:0 13px; border:1.5px solid var(--linea); border-radius:11px; background:var(--card); color:var(--ink); font-size:16px; }
+.asgdos{ display:grid; grid-template-columns:1fr 1fr; gap:0 10px; }
+#asignar .escest{ margin:0 0 12px; } #asignar .escest.dos{ display:grid; grid-template-columns:1fr 1fr; }
+.asgp{ display:block; width:100%; text-align:left; border:1px solid var(--linea); background:var(--card); color:var(--ink); border-radius:12px; padding:11px 13px; margin-top:7px; cursor:pointer; } .asgp b, .asgsel b{ display:block; font-size:15px; } .asgp small, .asgsel small{ color:var(--gris2); font-size:12.5px; }
+.asgrec{ font-size:12px; color:var(--gris2); font-weight:600; margin-top:10px; }
+.asgsel{ display:flex; align-items:center; justify-content:space-between; gap:10px; border:2px solid var(--btn-verde); background:var(--verdebg); border-radius:13px; padding:11px 13px; } .asgsel button{ border:0; background:transparent; color:var(--azul2); font-weight:700; font-size:14px; min-height:44px; padding:0 6px; }
+.asgpie{ padding:10px 16px calc(12px + env(safe-area-inset-bottom)); background:var(--card); border-top:1px solid var(--linea); } .asgpie .act{ margin:0 auto; max-width:608px; display:flex; align-items:center; justify-content:center; min-height:52px; font-size:16px; } .asgpie .act:disabled{ background:var(--linea) !important; border-color:var(--linea) !important; color:var(--gris) !important; }
+/* Aquí "Deshacer" va abajo: arriba taparía el número y la foto del siguiente bien. */
+body:has(#asignar) .toast.conaccion{ top:auto; bottom:calc(88px + env(safe-area-inset-bottom)); }

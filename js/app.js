@@ -388,23 +388,94 @@ function statsGlobales(){
     as400Pct: tarjs.length ? Math.round(as400Ok/tarjs.length*100) : 0 };
 }
 /* ================= FILTROS DE BÚSQUEDA ================= */
-let searchFiltros = { ubic:"", estado:"", categoria:"", as400:"", pend:"", oficial:"" };
+function filtrosVacios(){ return { asig:"", compra:"", compraMes:"", ubic:"", estado:"", categoria:"", as400:"", pend:"", oficial:"" }; }
+let searchFiltros = filtrosVacios();
 let mostrarFiltros = false;
+let filtrosPocos = false;   // en "Bienes nuevos" se ven solo asignación y fecha; el resto, en "Más filtros"
 /* Selección de bienes para armar un OFICIO de salida (no toca la base, solo genera el PDF). */
 let oficioModo = false;
 let oficioSel = new Set();
 /* Para qué se están seleccionando bienes en la búsqueda: "oficio" (egreso) o "baja" (baja autorizada). */
 let selProposito = "oficio";
 /* Elegir varios bienes de una lista para moverlos o desasignarlos: id de la tarjeta abierta,
-   "PEND" en la pantalla de pendientes de asignar, o null si no se está eligiendo. */
+   "PEND" en la pantalla de pendientes de asignar, "BUSCA" en los resultados de la búsqueda (ahí la
+   selección se conserva al cambiar la búsqueda, para juntar varios), o null si no se está eligiendo. */
 let eligeModo = null;
 let eligeSel = new Set();
-function filtrosActivos(){ return !!(searchFiltros.ubic || searchFiltros.estado || searchFiltros.categoria || searchFiltros.as400 || searchFiltros.pend || searchFiltros.oficial); }
-function resetFiltrosBusqueda(){ searchFiltros={ubic:"",estado:"",categoria:"",as400:"",pend:"",oficial:""}; mostrarFiltros=false; }
+function filtrosActivos(){ return Object.values(searchFiltros).some(Boolean); }
+/* Salir de la búsqueda (ir a otra pantalla) también suelta lo que se estuviera eligiendo en ella. */
+function resetFiltrosBusqueda(){ searchFiltros=filtrosVacios(); mostrarFiltros=false; filtrosPocos=false; if(eligeModo==="BUSCA"){ eligeModo=null; eligeSel.clear(); } }
 function toggleFiltrosBusqueda(){ mostrarFiltros=!mostrarFiltros; render(); }
-function setFiltroBusqueda(campo,val){ searchFiltros[campo]=val; render(); }
-function limpiarFiltrosBusqueda(){ resetFiltrosBusqueda(); render(); }
+function setFiltroBusqueda(campo,val){ searchFiltros[campo]=val; if(campo==="compra") searchFiltros.compraMes=""; render(); }
+function limpiarFiltrosBusqueda(){ searchFiltros=filtrosVacios(); mostrarFiltros=false; render(); }
+/* ---------- Fecha de compra ----------
+   Se guarda como texto libre (DD/MM/AAAA casi siempre, pero también "2026", "11/2026", "noviembre
+   2026" o el número de fecha de Excel). Se entiende lo que haya: con saber el año basta para filtrar. */
+const _compraRecuerdo = new Map();
+function fechaCompraDe(b){
+  const t = String(b.fechaCompra||"").trim(); if(!t) return null;
+  if(!_compraRecuerdo.has(t)) _compraRecuerdo.set(t, _leerFechaCompra(t));
+  return _compraRecuerdo.get(t);
+}
+function _leerFechaCompra(t){
+  let m, a = 0, mes = 0, d = 0;
+  if((m = /^(\d{4})[-\/.](\d{1,2})(?:[-\/.](\d{1,2}))?/.exec(t))){ a=+m[1]; mes=+m[2]; d=+(m[3]||0); }
+  else if((m = /^(\d{1,2})[-\/. ](\d{1,2})[-\/. ](\d{4}|\d{2})(?!\d)/.exec(t))){ d=+m[1]; mes=+m[2]; a=+m[3]; if(mes>12 && d<=12){ const x=d; d=mes; mes=x; } }
+  else if((m = /^(\d{1,2})[-\/. ](\d{4})$/.exec(t))){ mes=+m[1]; a=+m[2]; }
+  else if(/^\d{5}$/.test(t) && +t>20000 && +t<60000){ const f=new Date(Date.UTC(1899,11,30)+t*86400000); a=f.getUTCFullYear(); mes=f.getUTCMonth()+1; d=f.getUTCDate(); }
+  else if((m = /(?:^|\D)((?:19|20)\d{2})(?!\d)/.exec(t))){
+    a=+m[1]; const n=normTexto(t); mes=_MESES_ES.findIndex(function(x){ return n.indexOf(x.slice(0,3).toUpperCase())>=0; })+1;
+    const x=/^(\d{1,2})\D/.exec(t); if(mes && x) d=+x[1];
+  }
+  if(a && a<100) a += a>50 ? 1900 : 2000;
+  if(a<1900 || a>2100) return null;
+  if(mes<1 || mes>12){ mes=0; d=0; }
+  return { a:a, mes:mes, orden:a*10000+mes*100+d };
+}
+function coincideCompra(b){
+  const c = searchFiltros.compra; if(!c) return true;
+  const f = fechaCompraDe(b);
+  if(c==="SIN") return !f;
+  if(!f) return false;
+  if(c[0]==="U"){   // últimos N meses, contando el actual
+    const h = new Date(), desde = new Date(h.getFullYear(), h.getMonth()-(+c.slice(1))+1, 1);
+    const n = f.mes ? f.a*12+f.mes : f.a*12+12;   // con solo el año, se incluye si pudo ser reciente
+    return n >= desde.getFullYear()*12+desde.getMonth()+1 && f.a <= h.getFullYear();
+  }
+  return f.a===+c && (!searchFiltros.compraMes || f.mes===+searchFiltros.compraMes);
+}
+/* Cuántos bienes hay por año y mes de compra, respetando los demás filtros puestos. */
+function conteoCompras(){
+  const g = searchFiltros, r = { anios:{}, meses:{}, sin:0 };
+  searchFiltros = Object.assign({}, g, {compra:"", compraMes:""});
+  Object.values(BIENES).forEach(function(b){
+    if(!bienCoincideFiltros(b)) return;
+    const f = fechaCompraDe(b);
+    if(!f){ r.sin++; return; }
+    r.anios[f.a] = (r.anios[f.a]||0)+1;
+    if(f.a===+g.compra) r.meses[f.mes] = (r.meses[f.mes]||0)+1;
+  });
+  searchFiltros = g;
+  return r;
+}
+/* Bienes por fecha de compra, listos para elegir y asignar. Sin año: el más reciente que haya. */
+function verNuevos(compra){
+  closeMenu();
+  mode = {view:"home",tarjetaId:null,filter:"todos",q:""}; document.getElementById("search").value = "";
+  resetFiltrosBusqueda(); eligeModo = null; eligeSel.clear();
+  searchFiltros.asig = "NO";
+  if(!Object.values(BIENES).some(function(b){ return !b.tarjetaId && (compra || fechaCompraDe(b)); })) searchFiltros.asig = "";   // ya todos tienen dueño: se muestran igual
+  if(!compra){
+    const hoy = new Date().getFullYear(), an = Object.keys(conteoCompras().anios).map(Number).filter(function(x){ return x<=hoy; });
+    compra = an.length ? String(Math.max.apply(null, an)) : "";
+  }
+  searchFiltros.compra = compra; mostrarFiltros = true; filtrosPocos = true;
+  render(); window.scrollTo(0,0);
+}
 function bienCoincideFiltros(b){
+  if(searchFiltros.asig==="NO" && b.tarjetaId) return false;
+  if(searchFiltros.asig==="SI" && !b.tarjetaId) return false;
+  if(!coincideCompra(b)) return false;
   if(searchFiltros.pend==="SI" && b.existe) return false;   // solo lo que falta verificar
   if(searchFiltros.pend==="NO" && !b.existe) return false;  // solo lo ya verificado
   if(searchFiltros.ubic && b.ubicacion!==searchFiltros.ubic) return false;
@@ -494,7 +565,7 @@ function mostrarBuscador(visible){
    de nuevo por dónde iba. */
 let _scrollInicio = 0;
 function goHome(){
-  mode={view:"home",tarjetaId:null,filter:"todos",q:""}; resetFiltrosBusqueda();
+  mode={view:"home",tarjetaId:null,filter:"todos",q:""}; resetFiltrosBusqueda(); eligeModo=null; eligeSel.clear();
   document.getElementById("search").value=""; render();
   const y = _scrollInicio; _scrollInicio = 0;
   // Se recupera la posición tras dibujar. Se repite un instante después porque las fotos y
@@ -510,11 +581,11 @@ function render(){
   // El Modo rápido tapa la pantalla por completo y trae su propio dibujado. Mientras esté
   // abierto no tiene sentido rehacer la lista de fondo en cada SÍ/NO: es trabajo invisible
   // que solo mete lentitud al verificar. Al cerrarse, mrCerrar() vuelve a llamar a render().
-  if(document.getElementById("mrap")) return;
+  if(document.getElementById("mrap") || document.getElementById("asignar")) return;
   const v=document.getElementById("view");
   const fbtn = document.getElementById("filterbtn"); if(fbtn) fbtn.classList.toggle("on", filtrosActivos()||mostrarFiltros);
   mostrarBuscador(mode.view!=="ses"); // en "Nueva toma" el buscador no aplica y solo estorba
-  if(mode.q || filtrosActivos() || mostrarFiltros || oficioModo) return renderSearch(v);
+  if(mode.q || filtrosActivos() || mostrarFiltros || oficioModo || eligeModo==="BUSCA") return renderSearch(v);
   if(mode.view==="person") return renderPerson(v);
   if(mode.view==="hall") return renderHall(v);
   if(mode.view==="ses") return renderSession(v);
@@ -555,10 +626,16 @@ function renderPendientes(v){
     +'<div style="font-size:12.5px;color:var(--gris2);margin-top:2px">Bienes ya ingresados al sistema (por ejemplo, importados de Excel) que todavía no tienen responsable. Toque <b>Asignar a una persona</b> en cada uno, o elija varios a la vez.</div></div>';
   if(pend.length===0){ h+=emptyState('No hay bienes pendientes de asignar'); v.innerHTML=h; return; }
   if(viejos>0){ h+='<div class="warnbox">'+icon('alertTriangle',13,'margin-right:4px')+viejos+' bien(es) llevan '+UMBRAL_DIAS_PENDIENTE+' días o más sin asignar.</div>'; }
+  const porAnio = {}; let sinFecha = 0;
+  pend.forEach(function(b){ const f = fechaCompraDe(b); if(f) porAnio[f.a] = (porAnio[f.a]||0)+1; else sinFecha++; });
+  const anios = Object.keys(porAnio).sort().reverse();
+  if(anios.length) h += '<div class="catt">Por año de compra</div><div class="catfila">'
+    + anios.map(function(a){ return '<span onclick="verNuevos(\''+a+'\')"><b>'+a+'</b> '+porAnio[a]+(porAnio[a]===1?' bien':' bienes')+'</span>'; }).join("")
+    + (sinFecha?'<span onclick="verNuevos(\'SIN\')">Sin fecha · '+sinFecha+'</span>':'')+'</div>';
   if(eligeModo && eligeModo!=="PEND"){ eligeModo=null; eligeSel.clear(); }
   const eligiendo = eligeModo==="PEND" && puedeEditar();
   if(eligiendo) h += '<div class="desasigaviso">'+icon('check',15)+'<div><b>Marque los bienes</b> que van con la misma persona y toque <b>Asignar a…</b></div></div>';
-  else if(puedeEditar() && pend.length>1) h += '<button class="act q" style="margin-bottom:12px" onclick="elegirBienes(\'PEND\')">'+icon('check',15,'margin-right:6px')+'Asignar varios a una misma persona</button>';
+  else if(puedeEditar()) h += botonesAsignar(pend.length, "PEND");
   if(eligiendo) h += pend.map(function(b){ return itemCard(b, false, chipPendienteViejo(b), selBienes()); }).join("") + barraElegir(pend.length);
   else h += tandaHtml(pend, function(b){ return itemCard(b, false, chipPendienteViejo(b)); }, "pend");
   v.innerHTML=h; loadThumbs(); vigilarTandas();
@@ -701,6 +778,11 @@ function borrarTarjetaDefinitiva(id){
     .then(function(){ toast("Responsable eliminado ✓"); goHome(); })
     .catch(function(){ toast("Error al eliminar"); });
 }
+/* Sobre una lista de bienes sin asignar: cada uno con su persona (js/asignar.js) o varios con la misma. */
+function botonesAsignar(n, donde){
+  return '<button class="act g" style="margin-bottom:8px" onclick="asignarLista()">'+icon('camera',17,'margin-right:7px')+'Foto, datos y asignar'+(n>1?' · uno por uno':'')+'</button>'
+    + (n>1?'<button class="act q" style="margin-bottom:12px" onclick="elegirBienes(\''+donde+'\')">'+icon('check',15,'margin-right:6px')+'Varios a una misma persona</button>':'');
+}
 /* ================= ELEGIR VARIOS BIENES: MOVER O DESASIGNAR =================
    Una sola selección para las dos cosas que pasan cuando la gente cambia de lugar: los bienes
    van con otra persona (js/mover.js) o quedan libres en "pendientes de asignar". No se elimina
@@ -713,16 +795,18 @@ function elegirBienes(donde){
   render(); window.scrollTo(0,0);
 }
 function barraElegir(n){
-  const pend = eligeModo==="PEND";
-  return '<div class="ofbar elige"><span class="ofbar-n" id="eligecount">'+eligeSel.size+' de '+n+'</span>'
+  const pend = eligeModo==="PEND" || eligeModo==="BUSCA";
+  return '<div class="ofbar elige"><span class="ofbar-n" id="eligecount">'+eligeTexto(n)+'</span>'
     + '<span class="moretog" onclick="eligeTodos()">Todos</span><span class="moretog" onclick="eligeCancelar()">Cancelar</span>'
     + '<span class="ofbar-acc">'
       + (pend ? '' : '<button class="ofbar-go desasig" onclick="desasigAplicar()">Desasignar</button>')
       + '<button class="ofbar-go" onclick="moverElegidos()">'+(pend?'Asignar a…':'Mover a…')+'</button></span></div>';
 }
+// En la búsqueda se pueden juntar bienes de varias búsquedas: ahí "de N" no diría la verdad.
+function eligeTexto(n){ return eligeModo==="BUSCA" ? eligeSel.size+(eligeSel.size===1?" elegido":" elegidos") : eligeSel.size+" de "+n; }
 function eligeContar(){
   const c = document.getElementById("eligecount");
-  if(c) c.textContent = eligeSel.size+" de "+document.querySelectorAll("#view .ofcheck input").length;
+  if(c) c.textContent = eligeTexto(document.querySelectorAll("#view .ofcheck input").length);
 }
 function eligeToggle(id, checked){
   if(checked) eligeSel.add(id); else eligeSel.delete(id);
@@ -731,6 +815,11 @@ function eligeToggle(id, checked){
   eligeContar();
 }
 function eligeTodos(){
+  if(eligeModo==="BUSCA"){   // todos los resultados, también los que aún no se han dibujado
+    const todos = _tanda.ids.every(function(id){ return eligeSel.has(id); });
+    _tanda.ids.forEach(function(id){ if(todos) eligeSel.delete(id); else eligeSel.add(id); });
+    const y = window.scrollY; render(); window.scrollTo(0,y); return;
+  }
   const cajas = Array.from(document.querySelectorAll("#view .ofcheck input"));
   const marcar = !cajas.every(function(c){ return c.checked; });   // si ya están todos, los quita
   cajas.forEach(function(c){ if(c.checked!==marcar) c.click(); });
@@ -739,7 +828,7 @@ function eligeCancelar(){ eligeModo=null; eligeSel.clear(); render(); }
 /* Los elegidos que siguen donde estaban (otra persona pudo moverlos mientras tanto). */
 function eligeVigentes(){
   return Array.from(eligeSel).map(function(id){ return BIENES[id]; })
-    .filter(function(b){ return b && (eligeModo==="PEND" ? !b.tarjetaId : b.tarjetaId===eligeModo); });
+    .filter(function(b){ return b && (eligeModo==="BUSCA" || (eligeModo==="PEND" ? !b.tarjetaId : b.tarjetaId===eligeModo)); });
 }
 function moverElegidos(){
   const ids = eligeVigentes().map(function(b){ return b.id; });
@@ -990,7 +1079,7 @@ function itemCard(b, showOwner, extraChip, selUI){
   const descField = (b.esNuevo && !soloLectura)
     ? '<input type="text" value="'+esc(b.descripcion||"")+'" onchange="markCampo(\''+id+'\',\'descripcion\',this.value)" placeholder="Descripción del bien" style="width:100%;padding:9px 11px;border:1.4px solid #E2E6EC;border-radius:9px;font-size:14px;margin:4px 0 2px">'
     : '<div class="desc">'+esc(b.descripcion||"")+'</div>';
-  const asignarBtn = (!b.tarjetaId && !soloLectura) ? '<button class="act p" style="margin:8px 0 0" onclick="moverBienes([\''+id+'\'])">'+icon('user',15,'margin-right:6px')+'Asignar a una persona</button>' : '';
+  const asignarBtn = (!b.tarjetaId && !soloLectura) ? '<button class="act p" style="margin:8px 0 0" onclick="asignarDesde(\''+id+'\')">'+icon('user',15,'margin-right:6px')+'Asignar a una persona</button>' : '';
   const estadoActualTxt = {BUENO:"Bueno",REGULAR:"Regular",MALO:"Malo","PARA BAJA":"Para baja"}[b.estado] || "";
   const accionesExiste = soloLectura
     ? '<div class="powner" style="margin-top:6px">'+(esBajaB?'Último estado registrado: ':'')+(b.existe?('<b>'+esc(b.existe)+'</b>'+(estadoActualTxt?" · "+esc(estadoActualTxt):"")):(esBajaB?"sin verificar":"Sin verificar todavía"))+'</div>'
@@ -1012,6 +1101,7 @@ function itemCard(b, showOwner, extraChip, selUI){
     +'<div class="itop"><span class="inv">'+esc(b.codigo)+(b.codigoSiges?' <small style="font-weight:600;color:var(--gris2)">· SICOIN '+esc(b.codigoSiges)+'</small>':'')+'</span><span class="val">'+money(b.valor)+'</span></div>'
     +'<div class="ochips">'+bajaChip+chipCategoria(b)+chipTipo(b.tipo)+nuevo+pendChip+dup+(extraChip||"")+'</div>'
     +descField
+    +(b.fechaCompra && (b.esNuevo || !b.tarjetaId || searchFiltros.compra) ? '<div class="powner">Comprado: '+esc(b.fechaCompra)+'</div>' : '')
     +bajaBox
     +(b.existe==="NO UBICADO"?'<div class="warnbox">'+icon('alertTriangle',13,'margin-right:4px')+'Quedó marcado como “NO UBICADO”, opción que ya se retiró. Vuelva a marcarlo como SÍ o NO.</div>':'')
     +(b.notaDuplicado?'<div class="warnbox">'+esc(b.notaDuplicado)+'</div>':'')
@@ -1107,11 +1197,11 @@ function repintarBienEnLista(id){
   const el = document.getElementById("it_"+id);
   const b = BIENES[id];
   if(!el || !b) return false;
-  const buscando = mode.q || filtrosActivos() || mostrarFiltros || oficioModo;
+  const buscando = mode.q || filtrosActivos() || mostrarFiltros || oficioModo || eligeModo==="BUSCA";
   let html;
   if(buscando){
     if(!bienCoincideFiltros(b)) return false;                 // ya no cumple el filtro: se rehace la lista
-    html = itemCard(b, true, "", oficioModo);
+    html = itemCard(b, true, "", eligeModo==="BUSCA" ? selBienes() : oficioModo);
   } else if(mode.view==="person"){
     if(b.tarjetaId !== mode.tarjetaId) return false;          // el bien salió de esta tarjeta
     if(mode.filter==="pend" && b.existe) return false;        // ya no va en el filtro "Pendientes"
@@ -1557,7 +1647,20 @@ function onSearch(q){
 }
 function renderBarraFiltros(){
   const ESTADOS = [['BUENO','Bueno'],['REGULAR','Regular'],['MALO','Malo'],['PARA BAJA','Para baja']];
-  let h = '<div class="filtrobar '+(mostrarFiltros||filtrosActivos()?"":"oculto")+'">';
+  const visible = mostrarFiltros || filtrosActivos();
+  let h = '<div class="filtrobar '+(visible?"":"oculto")+(filtrosPocos?" pocos":"")+'">';
+  if(visible){
+    const op = function(v, t, sel){ return '<option value="'+v+'" '+(String(sel)===String(v)?"selected":"")+'>'+t+'</option>'; };
+    const c = conteoCompras(), f = searchFiltros, anios = Object.keys(c.anios).sort().reverse();
+    if(f.compra && !isNaN(f.compra) && anios.indexOf(f.compra)<0) anios.unshift(f.compra);   // el elegido no desaparece aunque quede en 0
+    h += '<select class="'+(f.asig?"on":"")+'" aria-label="Asignación" onchange="setFiltroBusqueda(\'asig\',this.value)">'+op("","Asignación (todas)",f.asig)+op("NO","Sin asignar",f.asig)+op("SI","Ya asignados",f.asig)+'</select>';
+    h += '<select class="'+(f.compra?"on":"")+'" aria-label="Fecha de compra" onchange="setFiltroBusqueda(\'compra\',this.value)">'+op("","Fecha de compra (todas)",f.compra)
+      + op("U3","Últimos 3 meses",f.compra)+op("U6","Últimos 6 meses",f.compra)+op("U12","Últimos 12 meses",f.compra)
+      + anios.map(function(a){ return op(a, "Año "+a+" ("+(c.anios[a]||0)+")", f.compra); }).join("")
+      + (c.sin?op("SIN","Sin fecha de compra ("+c.sin+")",f.compra):"")+'</select>';
+    if(f.compra && !isNaN(f.compra)) h += '<select class="'+(f.compraMes?"on":"")+'" aria-label="Mes de compra" onchange="setFiltroBusqueda(\'compraMes\',this.value)">'+op("","Todo "+f.compra,f.compraMes)
+      + Object.keys(c.meses).map(Number).filter(Boolean).sort(function(a,b){ return b-a; }).map(function(m){ return op(m, _MESES_ES[m-1].replace(/^./,function(x){ return x.toUpperCase(); })+" ("+c.meses[m]+")", f.compraMes); }).join("")+'</select>';
+  }
   h += '<select onchange="setFiltroBusqueda(\'ubic\',this.value)"><option value="">Ubicación (todas)</option>'
      + LOCS.map(function(l){ return '<option value="'+esc(l)+'" '+(searchFiltros.ubic===l?"selected":"")+'>'+esc(l)+'</option>'; }).join("")
      + '</select>';
@@ -1582,6 +1685,9 @@ function renderBarraFiltros(){
      + '<option value="SINASIG" '+(searchFiltros.oficial==="SINASIG"?"selected":"")+'>Con tarjeta oficial, sin asignar aquí</option>'
      + '<option value="SINDATO" '+(searchFiltros.oficial==="SINDATO"?"selected":"")+'>No aparece en el reporte AS-400</option>'
      + '</select>';
+  // Los que están puestos se resaltan (y se ven siempre, aunque estén en "Más filtros").
+  h = h.replace(/<select onchange="setFiltroBusqueda\('(\w+)'/g, function(m,c){ return '<select class="mas'+(searchFiltros[c]?' on':'')+'"'+m.slice(7); });
+  if(filtrosPocos) h += '<span class="moretog" onclick="filtrosPocos=false;render()">'+icon('sliders',13)+' Más filtros</span>';
   if(filtrosActivos()) h += '<span class="moretog" onclick="limpiarFiltrosBusqueda()">'+icon('x',12)+' Limpiar filtros</span>';
   h += '</div>';
   return h;
@@ -1601,8 +1707,11 @@ function renderSearch(v){
     const b=BIENES[id];
     if(!bienCoincideFiltros(b)) return false;
     if(!q) return true;
-    return coincide([b.codigo, b.descripcion, b.responsable, b.tarjetaNumero, b.codigoSiges, b.colaborador, b.modelo, b.serie, b.as400Responsable, b.as400Tarjeta]);
+    return coincide([b.codigo, b.descripcion, b.responsable, b.tarjetaNumero, b.codigoSiges, b.colaborador, b.modelo, b.serie, b.as400Responsable, b.as400Tarjeta, b.fechaCompra]);
   });
+  // Al filtrar por compra, lo más reciente va primero.
+  if(searchFiltros.compra) ids.sort(function(x,y){ const a=fechaCompraDe(BIENES[x]), b=fechaCompraDe(BIENES[y]); return (b?b.orden:0)-(a?a.orden:0) || x.localeCompare(y); });
+  const eligiendo = eligeModo==="BUSCA" && !oficioModo && puedeEditar();
   const hz = q ? Object.values(HALLAZGOS).filter(function(z){
     return coincide([z.inv, z.desc]);
   }) : [];
@@ -1615,25 +1724,31 @@ function renderSearch(v){
       ? '<div class="hint" style="margin-top:-4px">Busque y <b>marque</b> los bienes que tienen <b>baja autorizada</b> y toque <b>Registrar baja</b> abajo. Después se le pedirá el documento que la autoriza.</div>'
       : '<div class="hint" style="margin-top:-4px">Busque y <b>marque</b> los bienes que van en el oficio (uno o varios) y toque <b>Generar oficio</b> abajo. No cambia nada en el inventario.</div>';
   }
-  const soloGuia = oficioModo && !q && !filtrosActivos();  // sin búsqueda todavía: no volcar todo
+  const soloGuia = (oficioModo || eligiendo) && !q && !filtrosActivos();  // sin búsqueda todavía: no volcar todo
   // Los bienes dados de baja también se encuentran al buscar (no al seleccionar para oficio o baja),
   // en un apartado propio: se ven, pero no se suman a nada.
-  const bajasQ = (q && !oficioModo) ? Object.values(BAJAS).filter(function(b){
+  const bajasQ = (q && !oficioModo && !eligiendo) ? Object.values(BAJAS).filter(function(b){
       return coincide([b.codigo, b.descripcion, b.responsable, b.bajaResponsable, b.tarjetaNumero, b.bajaTarjetaNumero, b.codigoSiges, b.modelo, b.serie, b.bajaDocumento]);
     }).sort(function(a,b){ return (a.codigo||"").localeCompare(b.codigo||""); }) : [];
   if(!soloGuia) h += '<div class="hint">'+(ids.length+hz.length)+' resultado(s)'+(q?' para "'+esc(mode.q)+'"':(filtrosActivos()?' con estos filtros':''))
     +(bajasQ.length?(' y '+bajasQ.length+' dado'+(bajasQ.length===1?'':'s')+' de baja'):'')+'.</div>';
+  if(eligiendo) h += '<div class="desasigaviso">'+icon('check',15)+'<div><b>Marque los bienes</b> que van con la misma persona. Puede cambiar la búsqueda o los filtros: lo que ya marcó se conserva.</div></div>';
+  else if(!oficioModo && ids.length && puedeEditar()){
+    if(searchFiltros.asig==="NO") h += botonesAsignar(ids.length, "BUSCA");
+    else h += '<button class="act q" style="margin-bottom:12px" onclick="elegirBienes(\'BUSCA\')">'+icon('check',15,'margin-right:6px')+'Elegir varios para asignar o mover</button>';
+  }
   if(soloGuia){
     h += emptyState('Escriba en el buscador', 'Encuentre los bienes por nombre, número, descripción, modelo o serie, y márquelos.');
   } else {
-    if(hz.length) h += hz.map(hallCard).join("");
+    if(hz.length && !eligiendo) h += hz.map(hallCard).join("");
     if(ids.length===0 && hz.length===0 && !bajasQ.length) h += emptyState('Sin coincidencias', q?'Si el bien no está en el listado, use Nueva toma o Hallazgo':'Pruebe con otros filtros');
-    else h += tandaHtml(ids, function(id){ return itemCard(BIENES[id], true, "", oficioModo); }, mode.q+JSON.stringify(searchFiltros)+oficioModo);
+    else h += tandaHtml(ids, function(id){ return itemCard(BIENES[id], true, "", eligiendo ? selBienes() : oficioModo); }, mode.q+JSON.stringify(searchFiltros)+oficioModo);
     if(bajasQ.length){
       h += '<div class="msec bajasec">'+icon('trash',13,'margin-right:5px')+'Dados de baja · no suman al total</div>'
         + bajasQ.slice(0,100).map(function(b){ return itemCard(b, true); }).join("");
     }
   }
+  if(eligiendo) h += barraElegir(ids.length);
   if(oficioModo){
     h += '<div class="ofbar"><span class="ofbar-n" id="ofcount">'+oficioSel.size+' seleccionado(s)</span>'
        + (selProposito==="baja"
@@ -1667,7 +1782,7 @@ function vigilarTandas(){
 /* ---- Oficio de egreso: se entra desde el menú ---- */
 function abrirOficioEgreso(){
   closeMenu();
-  oficioModo = true; oficioSel = new Set(); selProposito = "oficio";
+  eligeModo = null; eligeSel.clear(); oficioModo = true; oficioSel = new Set(); selProposito = "oficio";
   mode.view = "home"; mode.q = "";
   const sb = document.getElementById("search"); if(sb) sb.value = "";
   render(); window.scrollTo(0,0);
@@ -1686,7 +1801,7 @@ function _hoyISO(){ const d=new Date(); return d.getFullYear()+"-"+String(d.getM
 function abrirBajaSeleccion(){
   if(!requiereEdicion()) return;
   closeMenu();
-  oficioModo = true; oficioSel = new Set(); selProposito = "baja";
+  eligeModo = null; eligeSel.clear(); oficioModo = true; oficioSel = new Set(); selProposito = "baja";
   mode.view = "home"; mode.q = "";
   const sb = document.getElementById("search"); if(sb) sb.value = "";
   render(); window.scrollTo(0,0);
@@ -2922,11 +3037,15 @@ function marcarFotoFlag(k){
 function driveThumbUrl(u){ if(!u) return ""; var m=String(u).match(/[-\w]{25,}/); return m?("https://drive.google.com/thumbnail?id="+m[0]+"&sz=w160"):""; }
 function refreshFotoUI(k){
   fotoGet(k).then(function(r){
-    const btn=document.getElementById("fb_"+k), th=document.getElementById("th_"+k);
-    // Se respeta la etiqueta propia del botón (p. ej. "Foto de la persona"); antes se perdía al refrescar.
-    if(btn){ const etq=btn.getAttribute("data-label")||"Foto";
-      btn.classList.toggle("has",!!r); btn.innerHTML=icon('camera',15)+(r?' '+etq+' '+icon('check',13,'margin-left:2px'):' '+etq); }
-    if(th){ if(r){ th.src="data:image/jpeg;base64,"+r.b64; th.style.display=""; } else th.style.display="none"; }
+    // El mismo bien puede estar en la lista y, encima, en la pantalla de asignar: se actualizan los dos.
+    document.querySelectorAll('[id="fb_'+k+'"]').forEach(function(btn){
+      // Se respeta la etiqueta propia del botón (p. ej. "Foto de la persona").
+      const etq=btn.getAttribute("data-label")||"Foto";
+      btn.classList.toggle("has",!!r); btn.innerHTML=icon('camera',15)+' '+etq+(r?' '+icon('check',13,'margin-left:2px'):'');
+    });
+    document.querySelectorAll('[id="th_'+k+'"]').forEach(function(th){
+      if(r){ th.src="data:image/jpeg;base64,"+r.b64; th.style.display=""; } else th.style.display="none";
+    });
   });
 }
 function loadThumbs(cont){ (cont||document).querySelectorAll("[id^='fb_']").forEach(function(el){ refreshFotoUI(el.id.slice(3)); }); }
@@ -3035,6 +3154,7 @@ function openMenu(){
     + sec("Revisar")
     +'<div class="mitem" onclick="abrirAvanceUbicacion()"><span class="ic">'+icon('mapPin',20)+'</span><div><b>Avance por ubicación</b><small>Cuánto falta por verificar en cada lugar</small></div></div>'
     /* Discrepancias no se repite aquí: se abre desde su tarjeta en el panel de inicio. */
+    +'<div class="mitem" onclick="verNuevos()"><span class="ic">'+icon('package',20)+'</span><div><b>Bienes nuevos</b><small>Por año o mes de compra, para asignarlos rápido</small></div></div>'
     +'<div class="mitem" onclick="abrirActividadReciente()"><span class="ic">'+icon('clock',20)+'</span><div><b>Actividad reciente</b><small>Últimos movimientos de todos los bienes</small></div></div>'
     +'<div class="mitem" onclick="abrirAsistente()"><span class="ic">'+icon('chat',20)+'</span><div><b>Asistente del inventario</b><small>Pregunte cantidades, valores o listados en lenguaje natural</small></div></div>'
     +'<div class="mitem" onclick="closeMenu();openHall()"><span class="ic">'+icon('camera',20)+'</span><div><b>Hallazgos</b><small>Bienes encontrados que no están en ninguna tarjeta</small></div></div>'
