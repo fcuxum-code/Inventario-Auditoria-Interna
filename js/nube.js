@@ -57,7 +57,11 @@
     var n = window.nubePendientes();
     if(navigator.onLine===false) setSync("off", "Sin conexión" + (n ? " · "+n+" por subir" : ""));
     else if(n) setSync("busy", "Guardando… ("+n+")");
-    else setSync("on", "Todo guardado");
+    else {
+      // Los datos ya están en la nube, pero una foto que no ha llegado a Drive no está a salvo: se dice.
+      var f = typeof enviosPendientes === "function" ? enviosPendientes().fotos : 0;
+      if(f) setSync("busy", f+(f===1 ? " foto por subir ›" : " fotos por subir ›")); else setSync("on", "Todo guardado");
+    }
   }
   // Se espera un instante para no parpadear en cada toque.
   function pintarPronto(){ clearTimeout(tPinta); tPinta = setTimeout(pintar, 350); }

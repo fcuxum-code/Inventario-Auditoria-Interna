@@ -2638,6 +2638,11 @@ function saveSession(){
       const nombreFirma = "FIRMA_"+sanit(s.persona)+"_"+dest.id+".jpg";
       fotoPut({k:"S"+dest.id, b64:s.firmaB64, name:nombreFirma, ts:Date.now()}).then(function(){ colaFoto("S"+dest.id, nombreFirma); }).catch(function(){});
     }
+    // La foto de la persona se intentó subir al tomarla; si no se pudo, sigue en la cola.
+    if((s.fotoB64 || s.foto) && !s.fotoUrl){
+      const nombrePersona = s.fotoName || ("PERSONA_"+sanit(s.persona)+"_"+Date.now()+".jpg");
+      (s.fotoB64 ? Promise.resolve({b64:s.fotoB64}) : fotoGet("Lses")).then(function(r){ if(r) return fotoPut({k:"P"+dest.id, b64:r.b64, name:nombrePersona, ts:Date.now()}).then(function(){ colaFoto("P"+dest.id, nombrePersona); }); }).catch(function(){});
+    }
     curSes = null; sesOlvidarBorrador();
     toast("Toma guardada ✓ ("+s.items.length+" bienes)"+(navigator.onLine===false?" — se sube al volver la señal":""));
     goHome();
@@ -2735,7 +2740,7 @@ document.getElementById("camin").addEventListener("change", function(){
     else if(tgt==="Lses" && curSes){ curSes.fotoB64=b64; curSes.fotoName=name; }
     fotoPut({k:tgt,b64:b64,name:name,ts:Date.now()}).then(function(){
       marcarFotoFlag(tgt);
-      toast("Foto guardada ✓"); refreshFotoUI(tgt);
+      toast(META.gsUrl ? "Foto guardada ✓" : "Foto guardada solo en este teléfono: falta la dirección de Drive (menú ☰)"); refreshFotoUI(tgt);
       // La de un bien o hallazgo va a la cola (js/envios.js), que reintenta hasta subirla.
       if(tgt[0]==="B" || tgt[0]==="H") colaFoto(tgt, name);
       else subirFoto(name,b64).then(function(url){
@@ -3004,10 +3009,7 @@ function deletePhoto(){ if(!requiereEdicion()) return; if(!photoKey) return;
   fotoDel(photoKey).then(function(){ closePhoto(); refreshFotoUI(photoKey); toast("Foto eliminada"); }); }
 function subirFoto(name,b64){
   if(!META.gsUrl) return Promise.resolve(null);
-  return fetch(META.gsUrl,{method:"POST", body: JSON.stringify({type:"foto", name:name, b64:b64})})
-    .then(function(r){ return r.json().catch(function(){return null;}); })
-    .then(function(j){ return (j && j.url) ? j.url : null; })
-    .catch(function(){ return null; });
+  return gsPedir({type:"foto", name:name, b64:b64}).then(function(j){ return j.url||null; }).catch(function(){ return null; });   // js/envios.js
 }
 
 /* ================= APPS SCRIPT (correo + fotos a Drive) ================= */

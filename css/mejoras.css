@@ -153,3 +153,7 @@ body:has(#asignar) .toast.conaccion{ top:auto; bottom:calc(88px + env(safe-area-
 .asgnum .asgc:only-child{ grid-column:1/-1; }
 /* Un panel que ya se está cerrando no recibe toques: con un doble toque se ejecutaba dos veces lo mismo. */
 .sheet:not(.show){ pointer-events:none; }
+/* Fotos y correos por enviar (js/envios.js) */
+.envfila{ display:flex; align-items:center; gap:11px; padding:10px 2px; border-bottom:1px solid var(--linea); } .envfila .thumb{ width:46px; height:46px; margin:0; flex:none; object-fit:cover; border-radius:9px; }
+.envfila div{ min-width:0; } .envfila b{ display:block; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .envfila small{ color:var(--gris2); font-size:12.5px; } .envfila small.mal{ color:var(--rojo); font-weight:600; }
+#envCuerpo{ max-height:56vh; overflow:auto; margin-bottom:10px; } #envYa:disabled{ opacity:.6; }

@@ -21,6 +21,9 @@
     var ult = null; try{ ult = localStorage.getItem(ULTIMA); }catch(e){}
     var sig = d.faltan.filter(function(x){ return x.t.id===ult; })[0] || d.faltan[0];
     if(sig) r("prin","play",(sig.t.id===ult?"Seguir con ":"Empezar con ")+(sig.t.responsable||""), pl(sig.f,"Falta 1 bien","Faltan "+sig.f+" bienes")+" · "+d.porVerificar+" en total, "+d.faltan.length+pl(d.faltan.length," persona"," personas"),"openPerson('"+sig.t.id+"')");
+    var en = enviosPendientes();
+    if(en.fotos || en.correos) r(en.fallidos || !META.gsUrl ? "mal" : "","cloudUp",[en.fotos?en.fotos+pl(en.fotos," foto"," fotos"):"", en.correos?en.correos+pl(en.correos," correo"," correos"):""].filter(Boolean).join(" y ")+" por enviar",
+      !META.gsUrl ? "Solo en este teléfono: falta la dirección de Drive" : en.fallidos ? "No han podido salir. Toque para ver por qué" : "Se están enviando solas","abrirEnvios()");
     if(d.sinAsignar) r("","user",d.sinAsignar+pl(d.sinAsignar," bien sin asignar"," bienes sin asignar"), d.viejos?d.viejos+" con más de "+UMBRAL_DIAS_PENDIENTE+" días":"Nadie los tiene a su nombre","openPendientes()");
     var tp = tarjetasPendientes().length;
     if(tp && ed) r("","clipboardCheck",tp+pl(tp," persona sin número de tarjeta"," personas sin número de tarjeta"),"Ya tienen bienes; falta indicar a qué tarjeta van","abrirTarjetasPendientes()");
@@ -30,9 +33,6 @@
     if(d.fuera.p) r("mal","users",d.fuera.p+pl(d.fuera.p," responsable ya no está"," responsables ya no están")+" en el listado", d.fuera.b+pl(d.fuera.b," bien por reasignar"," bienes por reasignar"),"inicioVerFuera()");
     var hz = Object.keys(HALLAZGOS).length;
     if(hz) r("","camera",hz+pl(hz," hallazgo anotado"," hallazgos anotados"),"Bienes encontrados que no están en ninguna tarjeta","openHall()");
-    var en = enviosPendientes();
-    if(en.fotos || en.correos) r("","cloudUp",[en.fotos?en.fotos+pl(en.fotos," foto"," fotos"):"", en.correos?en.correos+pl(en.correos," correo"," correos"):""].filter(Boolean).join(" y ")+" por enviar",
-      META.gsUrl ? "Solo en este teléfono. Salen al haber señal; toque para intentar ahora" : "Solo en este teléfono: falta configurar Drive en el menú", META.gsUrl ? "enviosProcesar();toast('Intentando enviar…')" : "openMenu()");
     if(ed){
       var dias = respaldoDias();
       if(dias===null || dias>=7) r("","shield","Hacer un respaldo", dias===null?"Aún no hay ninguno hecho en este equipo":"El último fue hace "+dias+" días","abrirRespaldo()");
